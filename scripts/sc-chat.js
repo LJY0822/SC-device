@@ -18,6 +18,13 @@ const SCChat = {
       });
     });
   },
+  async pendingRound(sid) {
+    const key='sc_round_'+sid,round=await Storage.kvGet(key);
+    if(!round||round.done)return null;
+    // A pat has one responder and can be retried through ordinary chat; it must not lock the session after failure/reload.
+    if(round.pat){await Storage.kvRemove(key);return null;}
+    return round;
+  },
   async run(userMessage,history,opts={}) {
     const sid=String(opts.scSessionId||Chat.currentSessionId||''); if(!sid||this.busy.has(sid)) return false;
     this.busy.add(sid);
@@ -25,13 +32,14 @@ const SCChat = {
       if(!await this.review())return false;
       const s=await Storage.dbGet('sessions',sid);
       if(!s)return false;
-      const key='sc_round_'+sid; const previous=await Storage.kvGet(key);
+      const key='sc_round_'+sid; const previous=await this.pendingRound(sid);
       if(previous && !previous.done) { Chat._toast('有未完成的群聊轮次，请到聊天设置继续或取消');return false; }
       if(opts.scPatCharacterId) {
         if(Number(s.mode)===1 || !(s.participantCharacterIds||[]).includes(opts.scPatCharacterId)) return false;
         const round={id:State.generateId(),sessionId:sid,actorIds:[opts.scPatCharacterId],next:0,userMessage,history:history||[],pat:true,done:false};
         await Storage.kvSet(key,round);
-        return await this.runRound(round);
+        try {return await this.runRound(round);}
+        finally {const saved=await Storage.kvGet(key);if(saved?.id===round.id&&!saved.done)await Storage.kvRemove(key);}
       }
       if(s.scGroupMode==='independent' && (s.participantCharacterIds||[]).length>1 && !opts.voiceCallRequest) {
         const round={id:State.generateId(),sessionId:sid,actorIds:[...s.participantCharacterIds],next:0,userMessage,history:history||[],userContentParts:opts.userContentParts||null,explicitVision:opts.explicitVision===true,done:false};

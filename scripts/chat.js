@@ -5788,7 +5788,7 @@ const Chat = {
     }
     this._avatarPatBusy = true;
     try {
-      if ((await Storage.kvGet('sc_round_' + sid))?.done === false) {
+      if (await SCChat.pendingRound(sid)) {
         this._toast('请先继续或取消未完成的群聊轮次');
         return false;
       }
