@@ -8018,15 +8018,6 @@ const Chat = {
       });
     }
 
-    // 聊天背景：会话背景（仅对当前会话生效）
-    const bgRowLabel = Array.from(document.querySelectorAll('.settings-item .settings-label'))
-      .find(el => el.textContent && el.textContent.includes('聊天背景'));
-    if (bgRowLabel) {
-      bgRowLabel.parentElement?.addEventListener('click', async () => {
-        await this._openSessionBackgroundModal();
-      });
-    }
-
     // 聊天气泡设置：跳转到全局聊天气泡设置页
     const bubbleRow = document.getElementById('yd-chat-settings-bubble');
     if (bubbleRow) {
