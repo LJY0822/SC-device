@@ -261,3 +261,27 @@ html[data-sc-mode] #yd-session-memory-range-modal button.yd-sm-range-dot--on {
 #page-chat .sc-upload-message :is(strong,summary,pre){color:var(--ui-ink)!important}
 #page-chat .sc-upload-message button{display:block;margin-top:8px;font-size:12px;padding:6px 8px;border:1px solid var(--ui-line)!important;background:var(--ui-card)!important}
 #chat-toolbar{flex-wrap:wrap}
+
+/* Simulated calls share the terminal palette; only the portrait backdrop is blurred. */
+html[data-sc-mode] #voice-call-modal { overflow:hidden; background:var(--ui-bg); }
+html[data-sc-mode] #voice-call-modal .voice-call-backdrop { background-color:var(--ui-bg); filter:blur(18px); transform:scale(1.12); }
+html[data-sc-mode] #voice-call-modal .voice-call-backdrop::after { background:var(--ui-bg); opacity:.62; }
+html[data-sc-mode] #voice-call-modal .voice-call-content { color:var(--ui-ink); padding: max(24px,env(safe-area-inset-top)) 16px max(20px,env(safe-area-inset-bottom)); }
+html[data-sc-mode] #voice-call-modal :is(.voice-call-name,.voice-call-status) { align-self:flex-start; max-width:calc(100% - 108px); background:var(--ui-card); padding:8px 10px; border:1px solid var(--ui-line); border-radius:8px; opacity:1; }
+html[data-sc-mode] #voice-call-modal .voice-call-name { font-size:18px; overflow-wrap:anywhere; }
+html[data-sc-mode] #voice-call-modal .voice-call-status { font-size:12px; gap:6px; flex-wrap:wrap; color:var(--ui-muted); }
+html[data-sc-mode] #voice-call-modal .voice-call-video-self { top:max(24px,env(safe-area-inset-top)); right:16px; width:88px; height:124px; background:var(--ui-card); color:var(--ui-ink); border:1px solid var(--ui-line); border-radius:8px; }
+html[data-sc-mode] #voice-call-modal .voice-call-video-self-fallback { color:var(--ui-muted); }
+html[data-sc-mode] #voice-call-modal .voice-call-video-self-off { background:var(--ui-card); color:var(--ui-muted); }
+html[data-sc-mode] #voice-call-modal .voice-call--video .voice-call-message-area { padding-top:100px; }
+html[data-sc-mode] #voice-call-modal .voice-call-message { background:var(--ui-card); color:var(--ui-ink); border:1px solid var(--ui-line); border-radius:8px; padding:10px 12px; font-size:14px; overflow-wrap:anywhere; }
+html[data-sc-mode] #voice-call-modal .voice-call-message--user { background:var(--ui-soft); }
+html[data-sc-mode] #voice-call-modal :is(.voice-call-action-box,.voice-call-voice-inline) { background:var(--ui-soft); color:var(--ui-ink); margin:0; }
+html[data-sc-mode] #voice-call-modal .voice-call-input { height:44px; border:1px solid var(--ui-line); border-radius:8px; background:var(--ui-card); color:var(--ui-ink); }
+html[data-sc-mode] #voice-call-modal :is(.voice-call-send-btn,.voice-call-send-btn--loading) { width:44px; height:44px; border-radius:8px; background:var(--ui-accent)!important; color:var(--ui-on-accent)!important; }
+html[data-sc-mode] #voice-call-modal .voice-control-btn { width:56px; height:56px; background:var(--ui-card)!important; color:var(--ui-ink)!important; border:1px solid var(--ui-line); }
+html[data-sc-mode] #voice-call-modal .voice-control-btn.hangup-btn { background:var(--ui-danger)!important; color:var(--ui-bg)!important; border-color:var(--ui-danger); }
+html[data-sc-mode] #voice-call-modal .voice-control-btn--inverse { background:var(--ui-soft)!important; }
+html[data-sc-mode] #voice-call-modal .voice-control-btn svg { color:inherit; }
+html[data-sc-mode] #voice-call-modal .voice-control-label { color:var(--ui-ink); background:var(--ui-card); padding:3px 6px; border-radius:4px; }
+html[data-sc-mode] #voice-call-modal .voice-call-toast { background:var(--ui-card); color:var(--ui-ink); border:1px solid var(--ui-line); }

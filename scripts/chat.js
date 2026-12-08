@@ -1333,6 +1333,12 @@ const Chat = {
 
     const backdrop = document.getElementById('voice-call-backdrop');
     if (backdrop) backdrop.style.backgroundImage = '';
+    this._voiceCallAvatarRevision = (this._voiceCallAvatarRevision || 0) + 1;
+    document.getElementById('voice-call-video')?.setAttribute('hidden', '');
+    const selfImg = document.getElementById('voice-call-video-self-img');
+    if (selfImg) { selfImg.removeAttribute('src'); selfImg.style.display = 'none'; }
+    const selfFallback = document.getElementById('voice-call-video-self-fallback');
+    if (selfFallback) selfFallback.style.display = 'block';
 
     if (!this._voiceCallBound) {
       this._voiceCallBound = true;
@@ -1786,6 +1792,7 @@ const Chat = {
       if (labelEl) labelEl.textContent = '摄像头';
     }
 
+    document.getElementById('voice-call-video')?.removeAttribute('hidden');
     this._applyVoiceCallVideoAvatars();
     this._setVoiceCallCameraUi(true);
     this._showVoiceCallToast('摄像头已开启');
@@ -1793,12 +1800,15 @@ const Chat = {
 
   async _applyVoiceCallVideoAvatars() {
     try {
-      if (!this.currentSessionId) return;
-      const session = await Storage.dbGet('sessions', this.currentSessionId);
+      const sid = this._voiceCallTargetSessionId;
+      const revision = this._voiceCallAvatarRevision;
+      if (!sid || !this._voiceCallActive) return;
+      const session = await Storage.dbGet('sessions', sid);
       if (!session) return;
 
-      const roleSrc = await this._resolveSessionRoleAvatar(session);
-      const userSrc = await this._resolveSessionUserAvatar(session);
+      const roleSrc = await this._resolveSessionRoleAvatar(session) || 'assets/default-role-avatar.svg';
+      const userSrc = this._sanitizeAvatarSrc(await this._resolveSessionUserAvatar(session));
+      if (!this._voiceCallActive || this._voiceCallTargetSessionId !== sid || this._voiceCallAvatarRevision !== revision) return;
 
       const backdrop = document.getElementById('voice-call-backdrop');
       const selfImg = document.getElementById('voice-call-video-self-img');
