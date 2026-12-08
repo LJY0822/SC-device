@@ -419,6 +419,7 @@ window.Notifications = {
   },
 
   _navigate(item) {
+    if(item?.meta?.roster&&typeof RosterPage!=='undefined'){void RosterPage.open(item.meta.roster);return;}
     const a = String(item?.app || '').trim();
     const r = String(item?.role || '').trim();
     const body = String(item?.body || '').trim();

@@ -3,13 +3,13 @@ const SCTerminal = {
   panel: 'home', category: 'menu', index: 0, paused: false, feedPointerId: null, renderId: 0, unreadMode:'all',
   groups: [
     ['COMMUNICATION', '通讯', [['chat','聊天','COMMS','chat'],['character','角色','PERSONNEL','people'],['moments','朋友圈','SOCIAL','people'],['forum','论坛','FORUM','forum']]],
-    ['OPERATIONS', '日常与任务', [['timer','定时','SCHEDULED OPS','timer'],['calendar','查日程','CALENDAR','calendar']]],
+    ['OPERATIONS', '日常与任务', [['timer','定时','SCHEDULED OPS','timer'],['calendar','查日程','DUTY ROSTER','calendar']]],
     ['MEDIA', '媒体', [['album','相册','ALBUM','image'],['mis-records','生图记录','IMAGE LOG','images']]],
     ['PERSONNEL & INTEL', '人员与情报', [['worldbook','世界书','WORLD BOOK','book'],['mask','我的面具','MY PERSONA','mask'],['card-assistant','制卡助手','CARD BUILDER','card'],['regex','正则','REGEX','code']]],
     ['GAMES', '游戏', [['games','游戏目录','RECREATION','code'],['naval','海上对弈','NAVAL GRID','code'],['holdem','德州扑克','TEXAS HOLD EM','card'],['gomoku','五子棋','GOMOKU','code'],['mastermind','代码破解','MASTERMIND','code'],['miner','双人黄金矿工','GOLD MINER','code']]],
     ['SYSTEM', '系统', [['settings','设置','SYSTEM','settings']]]
   ],
-  categories: [['weather','天气','WEATHER'],['menu','菜单','DUTY'],['assistants','助手','DUTY'],['bulletin','资讯','BULLETIN'],['pinned','未读','UNREAD']],
+  categories: [['weather','天气','WEATHER'],['menu','菜单','MENU'],['duty','勤务','DUTY'],['assistants','助手','COMMAND'],['bulletin','资讯','BULLETIN'],['pinned','未读','UNREAD']],
   paths: {
     chat:'<rect x="3" y="3" width="18" height="14" rx="4"/><path d="m8 17-2 4v-4M8 10h.01M12 10h.01M16 10h.01"/>',
     people:'<circle cx="10" cy="7" r="4"/><path d="M2 21v-2a8 8 0 0 1 16 0v2ZM17 4a4 4 0 0 1 0 8M20 15a7 7 0 0 1 2 6"/>',
@@ -79,7 +79,7 @@ const SCTerminal = {
       root.innerHTML=`
         <section class="terminal-panel" data-panel="home" aria-label="终端首页">
           ${brand}
-          <section class="terminal-identity"><div><time class="terminal-clock"></time><div class="terminal-date"></div><div class="terminal-home-update"><span>2026.12.08 RP12 ·</span><a href="update.html">检查程序更新</a></div></div><button data-module="mask" class="terminal-persona" aria-label="${e(mask?.name || '我的面具')}，打开面具"><span class="terminal-persona-photo">${personaPhoto?`<img src="${e(personaPhoto)}" alt="${e(mask?.name || '面具')}的照片" decoding="async">`:this.icon('mask')}</span><strong>${e(mask?.name || '我的面具')}</strong><span class="terminal-greeting" data-persona-set="${!!mask}"></span></button></section>
+          <section class="terminal-identity"><div><time class="terminal-clock"></time><div class="terminal-date"></div><div class="terminal-home-update"><span>2026.12.08 RP13 ·</span><a href="update.html">检查程序更新</a></div></div><button data-module="mask" class="terminal-persona" aria-label="${e(mask?.name || '我的面具')}，打开面具"><span class="terminal-persona-photo">${personaPhoto?`<img src="${e(personaPhoto)}" alt="${e(mask?.name || '面具')}的照片" decoding="async">`:this.icon('mask')}</span><strong>${e(mask?.name || '我的面具')}</strong><span class="terminal-greeting" data-persona-set="${!!mask}"></span></button></section>
           <section class="terminal-comms"><header><h2>COMMS <span>/ 最近通讯</span></h2><button data-module="chat" aria-label="查看全部通讯">${this.icon('right')}</button></header><div class="terminal-recent">${recent.length ? recent.map(r=>`<button class="terminal-channel" data-session="${e(r.id)}"><span class="terminal-avatar">${r.avatar?`<img src="${e(r.avatar)}" alt="">`:'<img src="assets/default-role-avatar.svg" alt="默认角色头像">'}</span><span class="terminal-message"><strong>${e(r.name)}</strong><span>${e(r.preview)}</span></span><span class="terminal-meta"><time>${r.time?e(new Date(r.time).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})):''}</time>${r.unread?`<b aria-label="${r.unread} 条未读">${r.unread>99?'99+':r.unread}</b>`:''}</span></button>`).join(''):`<button class="terminal-no-comms" data-module="chat"><span>${this.icon('chat')}</span><strong>暂无近期通讯</strong><small>进入通讯中心，建立你的第一个会话 ${this.icon('right')}</small></button>`}</div></section>
           <section class="terminal-feed"><h2>BASE FEED <span>/ 驻地简报</span></h2><div class="terminal-categories" role="tablist" aria-label="简报分类">${this.categories.map(([id,label])=>`<button id="terminal-tab-${id}" role="tab" data-category="${id}" aria-controls="terminal-feed-card">${label}</button>`).join('')}</div><div id="terminal-feed-card" role="tabpanel" tabindex="0"></div></section>
           <nav class="terminal-edges" aria-label="侧面板入口"><button data-panel-target="edc">${this.icon('left')}<span>私人 EDC</span></button><button data-panel-target="tactical"><span>业务操作面板</span>${this.icon('right')}</button></nav>
@@ -107,6 +107,7 @@ const SCTerminal = {
       this.setPanel(this.panel);
       this.setNight(Storage.get('sc_terminal_night_v1')===true,false);
       this.clock();this.renderFeed();
+      void RosterPage.refreshFeed().catch(console.error);
       void this.refreshUnread();
     } catch(error) {
       console.error('[终端首页]',error);
@@ -188,7 +189,7 @@ const SCTerminal = {
     if(id==='games'){SCRecreation.directory();return;}
     if(['holdem','gomoku','mastermind','miner'].includes(id)){SCRecreation.select(id);return;}
     if(id==='naval'){SCRecreation.select('naval');return;}
-    if(id==='calendar'){SCUI.modal('查日程','<p>日程功能待接入。</p>');return;}
+    if(id==='calendar'){void RosterPage.open();return;}
     const icon=CONFIG.DEFAULT_ICONS.find(i=>i.id===id);
     if(icon)Homescreen.openIconTarget(icon);
   },
@@ -210,6 +211,7 @@ const SCTerminal = {
     if(this.loadedDate&&this.loadedDate!==this.dateKey())void this.render();this.loadedDate=this.dateKey();
   },
   items(category) {
+    if(category==='duty')return RosterPage.feed||[];
     if(category==='pinned')return this.unread || [];
     const rows=this.daily?.[category];
     return Array.isArray(rows)?rows.filter(r=>r&&typeof r.title==='string'&&typeof r.body==='string'&&(category!=='assistants'||!r.characterId||this.roles?.get(r.characterId)?.assistant)):[];
@@ -275,15 +277,18 @@ const SCTerminal = {
         body=`<div class="terminal-feed-empty">${this.icon({menu:'calendar',assistants:'chat',bulletin:'forum'}[id])}<strong>${{menu:'今日菜单尚未编排',assistants:'暂无今日助手留言',bulletin:'暂无今日内部资讯'}[id]}</strong><p>${{menu:'基地自助餐吧 · 每日三餐',assistants:'在角色设置中勾选“加入首页助手”，手动刷新后生成独立留言。',bulletin:'新闻先发布，暗影之家再围绕新闻展开讨论。'}[id]}</p></div>`;
       }
     }
+    if(id==='duty'&&!item){title='暂无公开勤务';body='<p>在查日程中保存任务并勾选“在首页 DUTY 显示”后，将从真实日程读取。私人内容不会公开。</p>';action='<button data-feed-roster>打开勤务日程</button>';}
+    if(item?.roster)action='<button data-feed-roster>查看勤务任务 ›</button>';
     if(item?.sessionId)action=`<button data-feed-session="${e(item.sessionId)}">进入会话 ${this.icon('right')}</button>`;
     if(id==='assistants' && item?.characterId)action=`<button data-feed-assistant="${e(item.characterId)}">进入对话 ${this.icon('right')}</button>`;
     if(id==='bulletin' && item)action=`<button data-feed-forum>查看论坛讨论 ${this.icon('right')}</button>`;
     const generated=['menu','assistants','bulletin'].includes(id);
     const configured=SCAuxAPI.configured();
     const missingAssistant=id==='assistants'&&[...(this.roles||new Map())].some(([cid,p])=>p.assistant&&!rows.some(r=>r.characterId===cid));
-    const status=generated?(SCDaily.activeCategory===id&&SCDaily.status==='running'?'正在更新':!configured?'请配置辅助 API':this.daily?._dates?.[id]===this.dateKey()&&!missingAssistant?'今日内容':'待刷新'):(item?`${item.focused?'特别关注 · ':''}${item.unread} 条未读`:id==='weather'?'天气':'已读完');
+    const status=generated?(SCDaily.activeCategory===id&&SCDaily.status==='running'?'正在更新':!configured?'请配置辅助 API':this.daily?._dates?.[id]===this.dateKey()&&!missingAssistant?'今日内容':'待刷新'):(id==='duty'?'已保存日程':item?`${item.focused?'特别关注 · ':''}${item.unread} 条未读`:id==='weather'?'天气':'已读完');
     const refresh=generated?`<button type="button" class="terminal-feed-refresh" data-feed-refresh aria-label="刷新${e(label)}" title="手动刷新${e(label)}（会请求文字 API）" ${SCDaily.pending?'disabled':''}>${this.icon('refresh')}</button>`:'';
-    card.innerHTML=`<div class="terminal-feed-heading"><strong>${en} <span>/ ${e(label)}</span></strong><div class="terminal-feed-state"><span class="terminal-feed-status">${status}</span>${refresh}</div></div><h3>${e(title)}</h3><div class="terminal-feed-content">${body}${action}</div><div class="terminal-feed-summary">助手留言 <b>${this.items('assistants').length}</b><span>·</span>内部资讯 <b>${this.items('bulletin').length}</b></div><div class="terminal-feed-controls"><button data-feed-prev aria-label="上一条简报">${this.icon('left')}</button><button data-feed-pause aria-label="${this.paused?'继续轮播':'暂停轮播'}" aria-pressed="${this.paused}">${this.icon(this.paused?'play':'pause')}</button><button data-feed-next aria-label="下一条简报">${this.icon('right')}</button><span>${String(this.categories.findIndex(c=>c[0]===id)+1).padStart(2,'0')}<i>/05</i></span></div>`;
+    card.innerHTML=`<div class="terminal-feed-heading"><strong>${en} <span>/ ${e(label)}</span></strong><div class="terminal-feed-state"><span class="terminal-feed-status">${status}</span>${refresh}</div></div><h3>${e(title)}</h3><div class="terminal-feed-content">${body}${action}</div><div class="terminal-feed-summary">助手留言 <b>${this.items('assistants').length}</b><span>·</span>内部资讯 <b>${this.items('bulletin').length}</b></div><div class="terminal-feed-controls"><button data-feed-prev aria-label="上一条简报">${this.icon('left')}</button><button data-feed-pause aria-label="${this.paused?'继续轮播':'暂停轮播'}" aria-pressed="${this.paused}">${this.icon(this.paused?'play':'pause')}</button><button data-feed-next aria-label="下一条简报">${this.icon('right')}</button><span>${String(this.categories.findIndex(c=>c[0]===id)+1).padStart(2,'0')}<i>/${String(this.categories.length).padStart(2,'0')}</i></span></div>`;
+    card.querySelector('[data-feed-roster]')?.addEventListener('click',()=>RosterPage.open(item?.roster||{}));
     card.querySelector('[data-feed-session]')?.addEventListener('click',event=>Chat.openSession(event.currentTarget.dataset.feedSession));
     card.querySelector('[data-feed-assistant]')?.addEventListener('click',async event=>{
       const id=event.currentTarget.dataset.feedAssistant;

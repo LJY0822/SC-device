@@ -5906,6 +5906,7 @@ const Chat = {
     overlay.innerHTML = `
       <div class="yd-chat-avatar-actions__menu" role="menu" aria-label="角色操作">
         <button type="button" class="yd-chat-avatar-actions__item" data-act="detail" role="menuitem">角色详情</button>
+        <button type="button" class="yd-chat-avatar-actions__item" data-act="roster" role="menuitem">查日程</button>
         ${this._getCurrentSessionMode() === 1 ? '' : '<button type="button" class="yd-chat-avatar-actions__item" data-act="pat" role="menuitem">拍一拍</button>'}
       </div>
     `;
@@ -5954,6 +5955,7 @@ const Chat = {
       close();
       await this._openRoleDetailFromChat(roleId);
     });
+    overlay.querySelector('[data-act="roster"]')?.addEventListener('click',()=>{close();void RosterPage.open({sessionId:this.currentSessionId,characterId:roleId});});
     overlay.querySelector('[data-act="pat"]')?.addEventListener('click', (evt) => {
       evt.preventDefault();
       evt.stopPropagation();

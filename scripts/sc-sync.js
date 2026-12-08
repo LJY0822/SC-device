@@ -27,13 +27,13 @@ const SCSync = {
   _busy: false,
   SOCIAL_SEED:'__sc_sync_social_seed_v2',
   apiKeyNames(){const keys=typeof CONFIG!=='undefined'?CONFIG.STORAGE_KEYS:{};return [...new Set([...Object.entries(keys||{}).filter(([name])=>/^(API_|IMAGE_GEN_|CURRENT_API_CONFIG$|CURRENT_IMAGE_GEN_CONFIG$|BASE_URL$|CHAT_ROUNDS$|CHAT_AUTO_VISION$|AUX_API_|VOICE_)/.test(name)).map(([,value])=>value),'api_key','base_url','api_model','api_config_presets','sc_aux_api_v1','sc_aux_api_profiles_v1','image_gen_base_url','image_gen_api_key','image_gen_model','image_gen_config_presets'])];},
-  sharedKv(key){return typeof key==='string'&&(/^(forum_|moments_|sc_terminal_role_v1_|sc_game_chat_deleted_)/.test(key)||key==='sc_terminal_news_forum_id_v1'||/^sc_terminal_daily_v1_\d{4}-\d{2}-\d{2}$/.test(key));},
-  async settingsSnapshot(){
+  sharedKv(key){return typeof key==='string'&&(/^(forum_|moments_|sc_terminal_role_v1_|sc_game_chat_deleted_|sc_roster_v1_)/.test(key)||key==='sc_terminal_news_forum_id_v1'||/^sc_terminal_daily_v1_\d{4}-\d{2}-\d{2}$/.test(key));},
+  async settingsSnapshot(since=0){
     const local=[];if(typeof Storage.get==='function')for(const key of [...this.apiKeyNames(),'forum_forums','forum_current_forum_id']){const value=Storage.get(key);if(value!==null&&value!==undefined)local.push({key,value});}
     let rows;
     if(Storage.db?.transaction){const keys=(await this._allKeys('kv')).filter(key=>this.sharedKv(key));rows=(await Promise.all(keys.map(key=>Storage.dbGet('kv',key)))).filter(Boolean);}else rows=(await Storage.dbGetAll('kv')||[]).filter(r=>this.sharedKv(r.key));
     const latest=rows.filter(r=>r.key.startsWith('sc_terminal_daily_v1_')).sort((a,b)=>b.key.localeCompare(a.key))[0]?.key;
-    return {local,kv:rows.filter(r=>!r.key.startsWith('sc_terminal_daily_v1_')||r.key===latest).map(r=>({key:r.key,value:r.value,modifiedAt:Number(r._syncAt||r.updatedAt)||0}))};
+    return {local,kv:rows.filter(r=>(!r.key.startsWith('sc_terminal_daily_v1_')||r.key===latest)&&(!r.key.startsWith('sc_roster_v1_')||Number(r._syncAt||r.updatedAt||0)>since)).map(r=>({key:r.key,value:r.value,modifiedAt:Number(r._syncAt||r.updatedAt)||0}))};
   },
   mergePresets(local,incoming,device){
     const array=Array.isArray(local)||Array.isArray(incoming),entries=v=>Array.isArray(v)?v.filter(r=>r&&r.id).map(r=>[r.id,r]):Object.entries(v&&typeof v==='object'?v:{});
@@ -169,7 +169,7 @@ const SCSync = {
       const rows = await this._pickChanged(name, since);
       if (rows.length) { result.counts[name] = rows.length; result.total += rows.length; }
     }
-    const settings=await this.settingsSnapshot();const count=settings.local.length+settings.kv.length;if(count){result.counts.settings=count;result.total+=count;}
+    const settings=await this.settingsSnapshot(since);const count=settings.local.length+settings.kv.length;if(count){result.counts.settings=count;result.total+=count;}
     const tombs = await this._tombstones();
     result.tombstones = tombs.filter((t) => Number(t.deletedAt) > since).length;
     result.total += result.tombstones;
@@ -200,7 +200,7 @@ const SCSync = {
       cursor: now,
       since,
       data,
-      settings:await SCBackup.encode(await this.settingsSnapshot()),
+      settings:await SCBackup.encode(await this.settingsSnapshot(since)),
       tombstones
     };
   },
@@ -311,6 +311,7 @@ const SCSync = {
     // 过期由 _saveTombstones 内的 90 天窗口与总量上限统一收敛。
 
     result.settings=await this.applySettings(SCBackup.decode(pkg.settings),String(pkg.deviceId||'peer'));
+    if(typeof RosterPage!=='undefined'){for(const row of pkg.settings?.kv||[])if(row.key?.startsWith('sc_roster_v1_')&&row.value?.tasks)try{const doc=await Storage.kvGet(row.key);await SCRoster.syncReminders(doc);}catch(error){console.warn('导入日程提醒同步失败',error);}window.dispatchEvent(new CustomEvent('sc:roster-changed'));}
 
     // 游标推进到对端导出时刻，本端下次只传这之后的内容
     const peerCursor = Number(pkg.cursor) || now;
@@ -368,7 +369,7 @@ const SCSync = {
     const storeLabel = {
       sessions: '会话', messages: '消息', characters: '角色', masks: '面具',
       notes: '笔记', threads: '论坛', moments: '朋友圈', themes: '主题',
-      album: '相册', tracks: '音乐', widgetResources: '组件', settings:'API与社交设置'
+      album: '相册', tracks: '音乐', widgetResources: '组件', settings:'API、社交与勤务数据'
     };
     const detail = Object.entries(st.counts)
       .map(([k, v]) => `${storeLabel[k] || k} ${v}`)
@@ -384,7 +385,7 @@ const SCSync = {
         </div>
         <div style="font-size:12px;line-height:1.8;color:var(--yd-text-secondary,#888);">
           ${st.firstTime ? '尚未同步过：首次导出会包含全部历史，体积较大，之后只传变化。' : ''}
-          聊天、媒体、论坛、朋友圈、最近驻地简报与API预设会同步。保留本机当前API；本机未配置时采用导入配置。包内包含API密钥，仅在自己的设备间传递；壁纸与同步锁不参与。
+          聊天、媒体、论坛、朋友圈、勤务日程、最近驻地简报与API预设会同步。保留本机当前API；本机未配置时采用导入配置。包内包含API密钥，仅在自己的设备间传递；壁纸与同步锁不参与。
         </div>
         <div class="sc-dialog-actions" style="display:flex;gap:8px;flex-wrap:wrap;">
           <button id="sc-sync-export" class="sc-primary">导出增量</button>

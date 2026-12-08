@@ -30,6 +30,7 @@
   <link rel="stylesheet" href="styles/sc-terminal.css">
   <link rel="stylesheet" href="styles/sc-edc.css">
   <link rel="stylesheet" href="styles/sc-pages.css">
+  <link rel="stylesheet" href="styles/sc-roster.css">
 </head>
 <body>
   <!-- 手机模拟器容器 -->
@@ -1917,13 +1918,13 @@
     <!-- Ta 的手机 -->
     
 
-    <!-- 新日程功能预留入口 -->
+    <!-- DUTY ROSTER: rendered from confirmed per-session records. -->
     <div id="page-ta-experience" class="yd-page">
       <div class="yd-page-header yd-settings-nav">
         <button class="yd-header-btn yd-header-btn--circle" type="button" aria-label="返回" onclick="State.switchPage('page-homescreen')">‹</button>
         <div class="yd-page-header__center yd-settings-nav__title">查日程</div>
       </div>
-      <div class="yd-page-content"><p>日程功能待接入。</p></div>
+      <div class="yd-page-content"><p>从操作面板或角色入口打开勤务日程。</p></div>
     </div>
 
     <!-- Ta 的日记 -->
@@ -2643,6 +2644,8 @@
   <script src="scripts/sc-aux-api.js"></script>
   <script src="scripts/sc-daily.js"></script>
   <script src="scripts/sc-appearance.js"></script>
+  <script src="scripts/sc-roster.js"></script>
+  <script src="scripts/sc-roster-ui.js"></script>
   <script src="scripts/sc-terminal.js"></script>
   <script src="scripts/app.js"></script>
 <script src="scripts/sc-recreation.js"></script>

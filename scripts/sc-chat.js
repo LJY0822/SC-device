@@ -126,6 +126,7 @@ const SCChat = {
   },
   async complete(params,session,actor=null) {
     const messages=params.payload.messages;
+    if(typeof SCRoster!=='undefined')try{const context=await SCRoster.chatContext(session,actor?[actor.id]:null);if(context)messages.splice(1,0,{role:'system',content:context});}catch(error){console.warn('日程情境暂不可用，继续聊天',error);}
     messages.splice(1,0,{role:'system',content:this.rules.money});
     if(session.scInspectionMode && session.scInspectionMode!=='off') messages.splice(1,0,{role:'system',content:this.rules.inspect+(!actor && (session.participantCharacterIds||[]).length>1?' 群聊申请须注明申请者：[系统|角色名]查岗。':'')});
     const request=async()=>{
