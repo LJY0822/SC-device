@@ -39,12 +39,12 @@ const SCRecreation={
     return input;
   },
   async json(template,input,signal){
-    input=await this.sceneInput(template,input);
+    input=SCGameProtocol.request(template,await this.sceneInput(template,input));
     const templates=await this.prompts();if(!templates[template])throw Error('未知提示词模板');
     const actorInput=input.role||input.roles?.find(r=>{try{return !!this.resolveApi(r).apiKey;}catch{return false;}})||input.roles?.[0];
     const actor=actorInput?.id?await Storage.dbGet('characters',actorInput.id)||actorInput:actorInput;
     const serialized=JSON.stringify(input,(key,value)=>key==='avatar'||key==='authorAvatar'||key==='imageDataUrl'?undefined:value);if(['match','navalScene'].includes(template)&&serialized.length>100000)throw Error('开场资料过长，已停止请求，请缩短角色设定或减少角色');
-    const cfg=this.resolveApi(actor),messages=[{role:'system',content:templates[template]},{role:'user',content:serialized}];
+    const cfg=this.resolveApi(actor),messages=[{role:'system',content:SCGameProtocol.rule+'\n'+templates[template]},{role:'user',content:serialized}];
     const audit={at:Date.now(),template,model:cfg.model,actor:actorInput?.name||'全局配置',status:'pending',messages};this.audits.push(audit);this.audits=this.audits.slice(-20);
     try{const raw=await this.request(messages,signal,actor);const result=this.parseObject(raw);audit.status='success';audit.durationMs=Date.now()-audit.at;return result;}
     catch(e){audit.status=signal?.aborted?'cancelled':'error';audit.error=e.message;audit.durationMs=Date.now()-audit.at;throw e;}
@@ -92,10 +92,11 @@ const SCRecreation={
       const id = 'sc_game_' + input.game + '_' + input.matchId + '_' + sid;
       const content = [
         '【游戏对局记录】' + this.titles[input.game],
-        '参与角色：' + input.roles.map(r => r.name).join('、'),
-        '场景：' + String(input.scene?.title || ''), String(input.scene?.text || ''),
+        '身份约定：{user}＝玩家；{char}[姓名/ID]＝对应AI角色。胜负以本局结果为准，收场对白不是判分依据。',
+        '参与者：{user}；' + input.roles.map(r => SCGameProtocol.char(r)).join('；'),
+        '场景：' + String(input.scene?.title || ''),
         '本局结果：' + String(input.result || ''),
-        input.closing ? '角色收场：' + input.closing : '',
+        input.closing ? '收场对白引用（不改变程序胜负）：' + input.closing : '',
         '这是已经结束的对局，可在接下来的聊天中自然提及或回应本局结果。'
       ].filter(Boolean).join('\n');
       // 同一对局/会话共用一个消息ID，收场补充仅更新尚未发送的记录。
@@ -110,7 +111,7 @@ const SCRecreation={
           changed.add(sid);
           store.put({id, sessionId: sid, role: 'user', mode: session.mode || 0,
             createdAt: existing?.createdAt || input.endedAt || Date.now(), content,
-            scGameRecord: {game: input.game, title: this.titles[input.game], matchId: input.matchId},
+            scGameRecord: {game: input.game, title: this.titles[input.game], matchId: input.matchId, protocolVersion:input.summary?1:0,summary:input.summary||null},
             scGamePending: true, _pending: true, _syncAt:Date.now()});
           const sessionRequest = tx.objectStore('sessions').get(sid);
           sessionRequest.onsuccess = () => { if (sessionRequest.result) tx.objectStore('sessions').put({...sessionRequest.result, updatedAt: Date.now()}); };

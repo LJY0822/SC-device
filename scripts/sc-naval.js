@@ -17,7 +17,7 @@ const SCNaval = {
         const session=sessions.find(s=>s.id===select.value);
         const character=Character.normalizeCard(await Storage.dbGet('characters',session.participantCharacterIds[0]));
         const recent=await SCRecreation.recent(session.id);
-        window.SCNavalContext={sessionId:session.id,recent,character:{name:character.name,description:String(character.description||'').slice(0,8000)},night:document.documentElement.dataset.scMode==='night'};
+        window.SCNavalContext={sessionId:session.id,recent,character:{id:session.participantCharacterIds[0],name:character.name,description:String(character.description||'').slice(0,8000)},night:document.documentElement.dataset.scMode==='night'};
         box.close();this.mount();
       }catch{start.disabled=false;label.textContent='会话读取失败，请重试。';}
     };
@@ -33,11 +33,11 @@ const SCNaval = {
   async request(messages,signal){return SCRecreation.request(messages,signal);},
   async generateBeat(event,{signal}){
     const c=window.SCNavalContext.character;
-    return SCRecreation.json('navalEvent',{role:c,event},signal);
+    return SCRecreation.json('navalEvent',{game:'naval',role:c,event},signal);
   },
   async generateScene(context){
     const c=window.SCNavalContext.character;
-    const result=await SCRecreation.json('navalScene',{role:c,sessionId:window.SCNavalContext.sessionId,recent:window.SCNavalContext.recent,context:context||'延续最近情景，两人准备开始。'},AbortSignal.timeout(15000));
+    const result=await SCRecreation.json('navalScene',{game:'naval',role:c,sessionId:window.SCNavalContext.sessionId,recent:window.SCNavalContext.recent,context:context||'延续最近情景，两人准备开始。'},AbortSignal.timeout(15000));
     if(typeof result.text!=='string'||!result.text.trim())throw Error('场景为空');return result;
   }
 };
