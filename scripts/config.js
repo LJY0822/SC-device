@@ -254,7 +254,7 @@ const CONFIG = {
       label: '制卡助手',
       type: 'svg',
       svg: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3.5 8.2A2.2 2.2 0 0 1 5.7 6h12.6a2.2 2.2 0 0 1 2.2 2.2v7.6a2.2 2.2 0 0 1-2.2 2.2H5.7a2.2 2.2 0 0 1-2.2-2.2V8.2Z"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M3.5 10h17"/><path d="M19.6 3.5l.9 1.9 2.1.9-2.1.9-.9 2-.9-2-2.1-.9 2.1-.9.9-1.9Z" fill="currentColor" opacity=".75"/></svg>',
-      page: 'page-card-assistant'
+      page: 'page-configuration-services'
     },
 
     // 移除未实现/占位/测试图标（video/calendar/book/mail/clock/test-* 以及一组 emoji）
@@ -318,8 +318,6 @@ const CONFIG = {
     CHAT_QUOTE_BEAUTIFY_ENABLED: 'chat_quote_beautify_enabled',
     CHAT_QUOTE_BEAUTIFY_CSS: 'chat_quote_beautify_css',
     CHAT_QUOTE_BEAUTIFY_TEXT_COLOR: 'chat_quote_beautify_text_color',
-    /** 全局回复风格（JSON，所有会话聊天框共用） */
-    CHAT_REPLY_STYLE: 'chat_reply_style_global',
     CHAT_UNREAD_BADGE_ENABLED: 'chat_unread_badge_enabled',
     // 聊天两段式发送引导：选择“不再提示”后关闭
     CHAT_PSEUDO_SEND_GUIDE_DISMISSED: 'chat_pseudo_send_guide_dismissed',

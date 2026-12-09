@@ -31,6 +31,7 @@
   <link rel="stylesheet" href="styles/sc-edc.css">
   <link rel="stylesheet" href="styles/sc-pages.css">
   <link rel="stylesheet" href="styles/sc-roster.css">
+  <link rel="stylesheet" href="styles/sc-configuration-services.css">
 </head>
 <body>
   <!-- 手机模拟器容器 -->
@@ -885,15 +886,6 @@
               <span class="settings-label">阅读设置</span>
               <div class="settings-value-container">
                 <span class="settings-value">头像大小、字体大小</span>
-                <svg class="settings-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="m9 18 6-6-6-6"></path>
-                </svg>
-              </div>
-            </div>
-            <div class="settings-item" id="yd-chat-settings-reply-style">
-              <span class="settings-label">回复风格</span>
-              <div class="settings-value-container">
-                <span class="settings-value" id="yd-chat-settings-reply-style-value">默认</span>
                 <svg class="settings-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="m9 18 6-6-6-6"></path>
                 </svg>
@@ -2510,6 +2502,28 @@
       </div>
     </div>
 
+    <!-- 身份与模块配置：先选择模块，再进入制卡对话 -->
+    <div id="page-configuration-services" class="yd-page sc-configuration-page">
+      <div class="yd-page-header yd-settings-nav">
+        <button class="yd-header-btn yd-header-btn--circle" id="configuration-services-back" type="button" aria-label="返回">
+          <svg class="yd-settings-back-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
+        <div class="yd-page-header__center yd-settings-nav__title">制卡助手</div>
+        <span class="sc-configuration-header-space" aria-hidden="true"></span>
+      </div>
+      <div class="yd-page-content sc-configuration-content">
+        <div class="sc-configuration-heading">
+          <span>SHADOW COMPANY · PERSONAL TERMINAL</span>
+          <h1>CONFIGURATION SERVICES</h1>
+          <h2>身份与模块配置</h2>
+          <p>选择所需服务，逐步完善身份、角色与叙事模块。</p>
+        </div>
+        <p id="configuration-services-status" role="status" aria-live="polite">正在载入配置模块…</p>
+        <div id="configuration-services-list" class="sc-configuration-list" aria-label="配置模块"></div>
+        <button id="configuration-services-retry" class="sc-configuration-retry" type="button" hidden>重新加载</button>
+      </div>
+    </div>
+
     <!-- 制卡助手：顶部栏 + 输入框 -->
     <div id="page-card-assistant" class="yd-page">
       <div class="yd-chat-background" id="card-assistant-background"></div>
@@ -2530,11 +2544,11 @@
           type="button"
           id="card-assistant-picker-btn"
           class="yd-card-assistant-floating-bar"
-          aria-label="选择制卡助手"
+          aria-label="CONFIGURATION SERVICES 身份与模块配置"
         >
-          <span class="yd-card-assistant-floating-bar__label">小助手预设</span>
-          <span class="yd-card-assistant-floating-bar__name" id="card-assistant-picker-btn-name">系统默认</span>
-          <span class="yd-card-assistant-floating-bar__chevron" aria-hidden="true">›</span>
+          <span class="yd-card-assistant-floating-bar__label"><small>CONFIGURATION SERVICES</small><strong>身份与模块配置</strong></span>
+          <span class="yd-card-assistant-floating-bar__name" id="card-assistant-picker-btn-name">请选择模块</span>
+          <svg class="yd-card-assistant-floating-bar__chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
         </button>
         <div class="yd-chat-scroll" id="card-assistant-scroll"></div>
       </div>
@@ -2614,7 +2628,6 @@
   <script src="scripts/settings.js"></script>
   <script src="scripts/bubble-settings.js"></script>
   <script src="scripts/session-beautify.js"></script>
-  <script src="scripts/reply-style.js"></script>
   <script src="scripts/session-memory.js"></script>
   <script src="scripts/beautify.js"></script>
   <script src="scripts/album.js"></script>

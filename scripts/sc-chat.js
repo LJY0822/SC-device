@@ -10,7 +10,7 @@ const SCChat = {
   async review() {
     if(await Storage.kvGet('sc_prompt_review')===this.reviewVersion) return true;
     return new Promise(resolve=>{
-      SCUI.modal('确认内置指令',`<p>角色卡、世界书、线上/线下模式和原有可选回复风格保持。以下是 SC 新增行为规则。跨会话记忆改为白名单，默认不读取其他会话。</p>${Object.values(this.rules).map(t=>`<div class="sc-audit">${SCUI.escape(t)}</div>`).join('')}<p>“活人感优先”原预设包含短句、禁句号、低概率错别字。仅在你开启该风格时生效。完整原文位于项目 docs/内置指令原文.md。</p><div class="sc-dialog-actions"><button id="sc-review-no">暂不发送</button><button class="sc-primary" id="sc-review-yes">同意并继续</button></div>`,d=>{
+      SCUI.modal('确认内置指令',`<p>角色卡、世界书和线上/线下模式保持。以下是 SC 新增行为规则。跨会话记忆改为白名单，默认不读取其他会话。</p>${Object.values(this.rules).map(t=>`<div class="sc-audit">${SCUI.escape(t)}</div>`).join('')}<div class="sc-dialog-actions"><button id="sc-review-no">暂不发送</button><button class="sc-primary" id="sc-review-yes">同意并继续</button></div>`,d=>{
         let accepted=false;
         d.addEventListener('close',()=>resolve(accepted),{once:true});
         d.querySelector('#sc-review-no').onclick=()=>d.close();

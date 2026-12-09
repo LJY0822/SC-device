@@ -24,13 +24,13 @@ html[data-sc-mode], html[data-sc-mode] body, html[data-sc-mode] .yd-phone {
 /* Reset legacy glass/decoration without touching photographs or canvas output. */
 html[data-sc-mode] :is(.yd-page:not(#page-homescreen), .yd-modal, .sc-dialog,
   .yd-forum-picker, .yd-forum-compose, .yd-moments-compose, .yd-api-modal,
-  .yd-reply-style-modal, .yd-album-modal, .yd-album-desc-sheet, .yd-camera-desc-sheet,
+  .yd-album-modal, .yd-album-desc-sheet, .yd-camera-desc-sheet,
   .yd-character-menu, .yd-voice-sheet, .yd-char-import-disclaimer) {
   color:var(--ui-ink);
 }
 html[data-sc-mode] :is(.yd-page:not(#page-homescreen), .yd-modal, .sc-dialog,
   .yd-forum-picker, .yd-forum-compose, .yd-moments-compose, .yd-api-modal,
-  .yd-reply-style-modal, .yd-album-modal, .yd-album-desc-sheet, .yd-camera-desc-sheet,
+  .yd-album-modal, .yd-album-desc-sheet, .yd-camera-desc-sheet,
   .yd-character-menu, .yd-voice-sheet, .yd-char-import-disclaimer) :where(*) {
   color:inherit; border-color:var(--ui-line);
   box-shadow:none!important; text-shadow:none!important;
@@ -92,7 +92,7 @@ html[data-sc-mode] :is(.yd-settings-row__subtitle,.yd-settings-row__value,
 /* Shared controls, including forms created dynamically in dialogs. */
 html[data-sc-mode] :is(.yd-page:not(#page-homescreen),.yd-modal,.sc-dialog,
   .yd-forum-picker,.yd-forum-compose,.yd-moments-compose,.yd-api-modal,
-  .yd-reply-style-modal,.yd-album-modal,.yd-character-menu,.yd-voice-sheet)
+  .yd-album-modal,.yd-character-menu,.yd-voice-sheet)
   :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),textarea,select) {
   background:var(--ui-card)!important; color:var(--ui-ink)!important;
   border:1px solid var(--ui-line)!important; border-radius:6px!important;
@@ -103,7 +103,7 @@ html[data-sc-mode] :is(input,button,textarea,select):focus-visible { outline:2px
 html[data-sc-mode] :is(input[type="checkbox"],input[type="radio"],input[type="range"]) { accent-color:var(--ui-accent); }
 html[data-sc-mode] :is(.yd-page:not(#page-homescreen),.yd-modal,.sc-dialog,
   .yd-forum-picker,.yd-forum-compose,.yd-moments-compose,.yd-api-modal,
-  .yd-reply-style-modal,.yd-album-modal,.yd-character-menu,.yd-voice-sheet) button {
+  .yd-album-modal,.yd-character-menu,.yd-voice-sheet) button {
   background:var(--ui-card)!important; color:var(--ui-ink)!important;
   border-color:var(--ui-line)!important; border-radius:6px;
 }
@@ -126,7 +126,7 @@ html[data-sc-mode] :is(.yd-switch--on,input:checked + .yd-toggle__slider,input:c
 /* Dialogs and action sheets use the same solid surfaces as their parent pages. */
 html[data-sc-mode] :is(.sc-dialog,.yd-modal-content,.yd-api-modal__box,
   .yd-forum-picker__panel,.yd-forum-compose__panel,.yd-moments-compose__panel,
-  .yd-reply-style-modal__panel,.yd-album-modal__panel,.yd-album-modal__inner,.yd-album-desc-sheet__panel,
+  .yd-album-modal__panel,.yd-album-modal__inner,.yd-album-desc-sheet__panel,
   .yd-camera-desc-sheet__panel,.yd-char-import-disclaimer__panel,.yd-voice-sheet__panel,
   .yd-character-menu,.yd-chat-avatar-actions__menu,.yd-chat-msg-actions__panel,.yd-bubble-preset-menu,
   .yd-thread__more-menu,.yd-forum-comment-actions,.mis-records-item-menu__panel) {

@@ -6796,17 +6796,6 @@ const Chat = {
       } catch (e) {}
     }
     State.switchPage('page-chat');
-    try {
-      if (
-        typeof ReplyStyle !== 'undefined' &&
-        ReplyStyle &&
-        typeof ReplyStyle.hasUserSelection === 'function' &&
-        typeof ReplyStyle.openChatModal === 'function' &&
-        !ReplyStyle.hasUserSelection()
-      ) {
-        ReplyStyle.openChatModal({ forceSelect: true });
-      }
-    } catch (e) {}
     this._updateChatBottomPadding();
     if (this._debugScroll) {
       try {
@@ -8046,17 +8035,6 @@ const Chat = {
       });
     }
 
-    const replyStyleRow = document.getElementById('yd-chat-settings-reply-style');
-    if (replyStyleRow) {
-      replyStyleRow.addEventListener('click', () => {
-        try {
-          if (typeof ReplyStyle !== 'undefined' && ReplyStyle.openChatModal) {
-            ReplyStyle.openChatModal();
-          }
-        } catch (e) {}
-      });
-    }
-
     const sessionMemoryRow = document.getElementById('yd-chat-settings-session-memory');
     if (sessionMemoryRow) {
       sessionMemoryRow.addEventListener('click', () => {
@@ -8240,18 +8218,6 @@ const Chat = {
     if (unreadBadgeValue) {
       unreadBadgeValue.textContent = this._isUnreadBadgeEnabledGlobal() ? '开启' : '关闭';
     }
-    const replyStyleValue = document.getElementById('yd-chat-settings-reply-style-value');
-    if (replyStyleValue) {
-      try {
-        replyStyleValue.textContent =
-          typeof ReplyStyle !== 'undefined' && ReplyStyle.getDisplaySummary
-            ? ReplyStyle.getDisplaySummary()
-            : '默认';
-      } catch (e) {
-        replyStyleValue.textContent = '默认';
-      }
-    }
-
     // 角色语音（只回显）
     const roleVoiceValue = document.getElementById('yd-chat-settings-role-voice-value');
     if (roleVoiceValue) {

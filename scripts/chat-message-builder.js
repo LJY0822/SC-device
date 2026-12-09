@@ -46,8 +46,6 @@ const ChatMessageBuilder = {
       ...this._buildPersonaSystem(isGroup, characters, mask),
       // 再给通用语境与协议说明（线上/线下）
       ...this._buildChatModeSystem(isGroup, characters, mask, stickers, userSentImageDescriptions, conversationMode, suggestedReplyEnabled),
-      // 全局回复风格（仅当用户选择“活人感优先”时注入）
-      ...this._buildReplyStyleSystem(conversationMode),
       ...this._buildSparkStreakGuideSystem(),
       // 再补充当前时间与时间戳注入说明
       ...this._buildCurrentTimeSystem(characters, mask),
@@ -62,62 +60,6 @@ const ChatMessageBuilder = {
         : this._buildUserMessage(userInput)),
       ...(appendApiUserTimeLine ? this._buildOnlineApiUserTimestampMessage() : [])
     ];
-  },
-
-  _getReplyStyleMode() {
-    try {
-      if (typeof ReplyStyle !== 'undefined' && ReplyStyle && typeof ReplyStyle.getMode === 'function') {
-        return ReplyStyle.getMode();
-      }
-    } catch (e) {}
-    return 'canon';
-  },
-
-  _buildReplyStyleSystem(conversationMode = 0) {
-    if (this._getReplyStyleMode() !== 'lively') return [];
-    const onlineContent = `# 即时通讯消息回复预设
-## 预设内容
-角色需要时刻保持回复用户手机消息时候的活人感。
-
-角色是一个活生生的人，是一个有性格有脾气、有喜怒哀乐、七情六欲的普通人。角色正在真实世界中使用手机在跟用户聊天，角色需要保持真人在即时通讯上打字的习惯。角色每一段发送的消息是角色念头的延伸，需要保持思维和念头的碎片感，和说话语气的呼吸感，需要停顿的地方，使用适当停顿，保持一定的呼吸感和思维念头的碎片感。
-
-一次回复中，每一小段的回复的字数控制一下，能用一句话说清的，不会啰嗦。能用两三个字（例如[消息]笑死、[消息]哈哈、[消息]真的假的）回复时，绝不多打字。
-禁止在句尾使用标准的句号。用空格或‘~’、‘！’代替。多使用口语化的语气助词，语气要松弛、生活化。
-允许出现拼音输入法导致的同音错别字（低概率）。
-根据人设，可以自然地嵌入最近常用的网络热梗或者使用颜表情来回复
-面对无聊的话题会用[消息]呃、[消息]好吧、[消息]笑成麻花 来敷衍；面对感兴趣的话题会表现得比用户更兴奋。
-
-在真人表现激动的时候，常常是连续弹消息，例如：
-[消息]卧槽！
-[消息]你敢信？！
-[消息]我今天出门居然撞见初恋了……
-
-标点符号规范：
-   - 严禁使用句号。
-   - 句中或句尾用空格代替逗号/句号。
-   - 表达情绪时可以用连续的问号或叹号（如“??”、“!!!”）。
-
-风格对比示例：
-错误AI风：
-[消息]听起来你今天过得很充实呢！
-[消息]不过要注意劳逸结合，早点休息哦。
-
-正确真人回复风格：
-[消息]哇那你今天够累的( ´•̥̥̥ω•̥̥̥\` )
-[消息]赶紧洗洗睡吧 `;
-
-    if (conversationMode === 1) {
-      // 线下：尽量保留原文，仅对“手机回消息”等措辞做最小调整，
-      // 并把示例中的 [消息] 替换为线下协议的 [对白]。
-      const offlineContent = onlineContent
-        .replace('回复用户手机消息时候的活人感。', '回复用户消息时候的活人感。')
-        .replace('角色正在真实世界中使用手机在跟用户聊天，', '角色正在真实世界中跟用户聊天，')
-        .replace('角色需要保持真人在即时通讯上打字的习惯。', '角色需要保持真人在聊天时表达的习惯。')
-        .replace(/\[消息\]/g, '[对白]');
-      return [{ role: 'system', content: offlineContent }];
-    }
-
-    return [{ role: 'system', content: onlineContent }];
   },
 
   /** OpenAI 兼容 vision：`image_url.url` 可为 data:image 或公网 http(s)（仅链接导入相册时） */

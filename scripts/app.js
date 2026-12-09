@@ -48,9 +48,6 @@
     if (typeof SessionBeautify !== 'undefined' && SessionBeautify.init) {
       SessionBeautify.init();
     }
-    if (typeof ReplyStyle !== 'undefined' && ReplyStyle.init) {
-      ReplyStyle.init();
-    }
     await Homescreen.init();
     SCUI.init();
     try {
