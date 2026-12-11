@@ -26,7 +26,7 @@ const RosterPage = {
         page.querySelector('[data-date]').onchange=event=>{if(SCRoster.validDate(event.target.value)){state.date=event.target.value;this.render();}};
         page.querySelectorAll('[data-day]').forEach(b=>b.onclick=()=>{state.date=SCRoster.shift(base.date,Number(b.dataset.day));this.render();});page.querySelector('[data-today]').onclick=()=>{state.date=SCRoster.date(Date.now(),prefs.timezone);this.render();};
         page.querySelector('[data-add]').onclick=()=>this.editor(base);
-        page.querySelector('[data-generate]').onclick=()=>this.generate(base);
+        page.querySelector('[data-generate]').onclick=()=>this.action(()=>this.generate(base));
         page.querySelector('[data-export]').onclick=()=>this.download(base);
         page.querySelector('[data-import]').onclick=()=>this.importFile(base);
         page.querySelector('[data-audit]').onclick=()=>SCUI.modal('修改记录',(base.audit||[]).slice().reverse().map(a=>`<details><summary>${e(new Date(a.at).toLocaleString())} · ${e(a.source)}</summary><pre>${e(JSON.stringify({before:a.before,after:a.after,commentsBefore:a.commentsBefore,commentsAfter:a.commentsAfter},null,2))}</pre></details>`).join('')||'<p>暂无修改记录</p>');
@@ -75,8 +75,33 @@ const RosterPage = {
     }catch(err){status.textContent=err.message+'；已有简报保持不变，可再次点击重试。';}finally{delete box.dataset.busy;}
   },
   async generate(base){
-    const d=await SCUI.modal('生成候选日程',`<p>仅使用辅助 API。不会立即写入，生成后可逐项修改并确认。已开始、已完成和锁定任务保留。</p><label class="roster-field">规划方式<select data-mode><option value="fill">补充空白时间</option><option value="replan">重新规划未锁定的未来任务</option><option value="alternative">生成替代方案（确认前不应用）</option></select></label><label class="roster-field">特殊安排 / 已确认事实<textarea data-special maxlength="2000" placeholder="例如：下午需要留出两小时休息"></textarea></label><button data-generate>生成预览</button><p role="status" data-status></p><div data-preview></div>`);
-    d.querySelector('[data-generate]').onclick=async()=>{const b=d.querySelector('[data-generate]'),status=d.querySelector('[data-status]');b.disabled=true;status.textContent='正在编排候选日程，可关闭窗口返回';try{const proposal=await SCRoster.candidate(base,d.querySelector('[data-mode]').value,d.querySelector('[data-special]').value);if(!d.isConnected)return;const conflicts=await SCRoster.checkConflicts(base,SCRoster.combine(base,proposal));status.textContent=proposal.contextMode+'。'+(conflicts.length?'存在时间冲突，请修改或移除候选：'+conflicts.map(c=>c.join(' / ')).join('；'):'请检查并确认候选；确认前不会修改正式日程。');this.preview(d,base,proposal);}catch(err){if(d.isConnected)status.textContent=err.message;}finally{b.disabled=false;}};
+    const d=await SCUI.modal('生成候选日程',`<p>仅使用辅助 API。生成后需确认保存才会应用；已开始、已完成和锁定任务保留。</p><label class="roster-field">规划方式<select data-mode><option value="fill">补充空白时间</option><option value="replan">重新规划未锁定的未来任务</option><option value="alternative">生成替代方案（确认前不应用）</option></select></label><label class="roster-field">特殊安排 / 已确认事实<textarea data-special maxlength="2000" placeholder="例如：下午需要留出两小时休息"></textarea></label><p role="status" aria-live="polite" class="roster-generation-status" data-status>点击“生成预览”开始编排，最长等待60秒。</p><div class="roster-generation-actions"><button type="button" data-generate>生成预览</button><button type="button" data-cancel hidden>取消生成</button></div><div data-preview></div>`);
+    const button=d.querySelector('[data-generate]'),cancel=d.querySelector('[data-cancel]'),status=d.querySelector('[data-status]'),preview=d.querySelector('[data-preview]');let request=null;
+    d.addEventListener('close',()=>request?.abort(),{once:true});
+    cancel.onclick=()=>request?.abort();
+    button.onclick=async()=>{
+      if(request)return;
+      const controller=new AbortController();request=controller;
+      button.disabled=true;button.textContent='正在生成…';cancel.hidden=false;
+      d.querySelector('[data-mode]').disabled=true;d.querySelector('[data-special]').disabled=true;
+      preview.replaceChildren();preview.setAttribute('aria-busy','true');status.setAttribute('role','status');
+      const started=Date.now(),progress=()=>{status.textContent='正在编排候选日程（已等待'+Math.floor((Date.now()-started)/1000)+'秒，最长60秒），可取消。';};
+      progress();status.scrollIntoView({block:'nearest'});const timer=setInterval(progress,1000);
+      try{
+        const proposal=await SCRoster.candidate(base,d.querySelector('[data-mode]').value,d.querySelector('[data-special]').value,controller.signal);
+        if(!d.isConnected)return;if(controller.signal.aborted)throw Error('已取消生成');
+        const conflicts=await SCRoster.checkConflicts(base,SCRoster.combine(base,proposal));
+        if(!d.isConnected)return;if(controller.signal.aborted)throw Error('已取消生成');
+        status.textContent=proposal.contextMode+'。'+(conflicts.length?'存在时间冲突，请修改或移除候选：'+conflicts.map(c=>c.join(' / ')).join('；'):'生成成功，请检查候选后确认保存。');
+        this.preview(d,base,proposal);preview.scrollIntoView({block:'start'});
+      }catch(err){
+        if(d.isConnected){status.setAttribute('role','alert');status.textContent=controller.signal.aborted?'已取消生成，原日程保持不变。':(err.message||'生成失败')+'；可点击下方按钮重试。';status.scrollIntoView({block:'nearest'});}
+      }finally{
+        clearInterval(timer);request=null;preview.removeAttribute('aria-busy');
+        button.disabled=false;button.textContent=preview.children.length?'重新生成预览':'重试生成预览';cancel.hidden=true;
+        d.querySelector('[data-mode]').disabled=false;d.querySelector('[data-special]').disabled=false;
+      }
+    };
   },
   preview(dialog,base,proposal){
     const box=dialog.querySelector('[data-preview]'),e=this.e;box.innerHTML=proposal.tasks.map((t,i)=>`<article class="roster-card"><strong>${e(t.title)}</strong><p>${e(SCRoster.clock(t.start_at,t.timezone))}–${e(SCRoster.clock(t.end_at,t.timezone))} ${e(t.timezone)}</p><p>${e(t.description)}</p><button data-edit="${i}">修改</button><button data-remove="${i}">移除</button></article>`).join('')+'<button data-confirm>确认保存候选日程</button>';

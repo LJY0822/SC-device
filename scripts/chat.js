@@ -12897,14 +12897,14 @@ const Chat = {
     return this._mergeStreamChunksToCompletion(response);
   },
 
-  async _postChatCompletionsAndParse({ baseUrl, apiKey, payload, timeoutMs } = {}) {
+  async _postChatCompletionsAndParse({ baseUrl, apiKey, payload, timeoutMs, signal } = {}) {
     const reqTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : this._getApiChatTimeoutMs();
     const urlBase = String(baseUrl || '').trim().replace(/\/$/, '');
     const key = String(apiKey || '').trim();
     if (!urlBase) throw new Error('请先在设置中配置 Base URL');
     if (!key) throw new Error('请先在设置中配置 API Key');
 
-    const useStream = this._isApiStreamEnabled();
+    const useStream = typeof payload?.stream === 'boolean' ? payload.stream : this._isApiStreamEnabled();
     const body = {
       ...(payload && typeof payload === 'object' ? payload : {}),
       stream: useStream
@@ -12920,9 +12920,28 @@ const Chat = {
     };
 
     const url = `${urlBase}/chat/completions`;
-    const response = await this._fetchWithTimeout(url, init, reqTimeoutMs);
-
-    return this._parseChatCompletionsResponse(response, useStream);
+    // Keep cancellation and the deadline active until the response body is read.
+    const controller = new AbortController();
+    let timedOut = false;
+    const cancel = () => controller.abort();
+    if (signal?.aborted) cancel();
+    else signal?.addEventListener('abort', cancel, { once: true });
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, reqTimeoutMs);
+    try {
+      const response = await fetch(url, { ...init, signal: controller.signal });
+      const contentType = response.headers?.get('content-type') || '';
+      const streamed = /text\/event-stream/i.test(contentType) || (!/json/i.test(contentType) && useStream);
+      const data = await this._parseChatCompletionsResponse(response, streamed);
+      if (controller.signal.aborted) throw new Error('请求已中止');
+      return data;
+    } catch (error) {
+      if (timedOut) throw new Error('API 请求等待超时，请重试');
+      if (signal?.aborted) throw new Error('API 请求已取消');
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+    }
   },
 
   /**
