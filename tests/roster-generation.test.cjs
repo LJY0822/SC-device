@@ -104,3 +104,21 @@ test('generation prompt includes the current station time and rejects past tasks
   roster.ai = async () => ({ value: { date, tasks: [{ title: '已过去', start_time: '00:00', end_time: '00:01' }] } });
   await assert.rejects(roster.candidate({ ...base, date }, 'fill', ''), /已过去/);
 });
+
+test('a mixed full-day response keeps future tasks for preview and explains skipped past tasks', async () => {
+  const { ctx, roster } = fixture();
+  const fixed = Date.parse('2031-06-15T12:00:00Z');
+  ctx.Date = class extends Date { static now() { return fixed; } };
+  roster.aiContext = async () => ({ timezone: 'UTC', contextMode: '当前会话' });
+  roster.ai = async () => ({ value: { date: '2031-06-15', tasks: [
+    { title: '上午已过去', start_time: '08:00', end_time: '09:00' },
+    { title: '仍在进行', start_time: '11:00', end_time: '13:00' },
+    { title: '下午可安排', start_time: '14:00', end_time: '15:00' }
+  ] } });
+  const base = { sessionId: 's', characterId: 'c', date: '2031-06-15', revision: 0, tasks: [] };
+  const proposal = await roster.candidate(base, 'fill', '');
+  assert.equal(proposal.tasks.length, 1);
+  assert.equal(proposal.tasks[0].title, '下午可安排');
+  assert.equal(proposal.skippedPastCount, 2);
+  assert.equal(base.tasks.length, 0);
+});

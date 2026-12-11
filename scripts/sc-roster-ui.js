@@ -92,7 +92,7 @@ const RosterPage = {
         if(!d.isConnected)return;if(controller.signal.aborted)throw Error('已取消生成');
         const conflicts=await SCRoster.checkConflicts(base,SCRoster.combine(base,proposal));
         if(!d.isConnected)return;if(controller.signal.aborted)throw Error('已取消生成');
-        status.textContent=proposal.contextMode+'。'+(conflicts.length?'存在时间冲突，请修改或移除候选：'+conflicts.map(c=>c.join(' / ')).join('；'):'生成成功，请检查候选后确认保存。');
+        status.textContent=proposal.contextMode+'。'+(proposal.skippedPastCount?'已忽略'+proposal.skippedPastCount+'项已开始或过期的候选，仅保留未来安排。':'')+(conflicts.length?'存在时间冲突，请修改或移除候选：'+conflicts.map(c=>c.join(' / ')).join('；'):'生成成功，请检查候选后确认保存。');
         this.preview(d,base,proposal);preview.scrollIntoView({block:'start'});
       }catch(err){
         if(d.isConnected){status.setAttribute('role','alert');status.textContent=controller.signal.aborted?'已取消生成，原日程保持不变。':(err.message||'生成失败')+'；可点击下方按钮重试。';status.scrollIntoView({block:'nearest'});}
