@@ -1,5 +1,6 @@
 // Uploads belong to their chat message, never the album or sticker library.
 const SCUploads = {
+  imageExtensions:['png','jpg','jpeg','webp','gif'],
   maxBytes:15*1024*1024, maxText:120000, busy:false, libraries:{},
   async library(path,globalName) {
     if(window[globalName])return window[globalName];
@@ -39,8 +40,8 @@ const SCUploads = {
   async extract(file) {
     if(!file.size||file.size>this.maxBytes)throw new Error('请选择非空、且不超过 15 MB 的文件');
     const extension=file.name.split('.').pop().toLowerCase();
-    if(!['txt','csv','xlsx','docx','pdf','png','jpg','jpeg','webp','gif'].includes(extension))throw new Error('支持图片、TXT、CSV、XLSX、DOCX 和文字型 PDF；旧版 DOC 请先另存为 DOCX');
-    if(['png','jpg','jpeg','webp','gif'].includes(extension)){
+    if(!['txt','csv','xlsx','docx','pdf',...this.imageExtensions].includes(extension))throw new Error('支持图片、TXT、CSV、XLSX、DOCX 和文字型 PDF；旧版 DOC 请先另存为 DOCX');
+    if(this.imageExtensions.includes(extension)){
       let bitmap;
       try{bitmap=await createImageBitmap(file);}catch{throw new Error('无法读取图片，请转换为 JPG、PNG 或 WebP 后重试');}
       try{
@@ -91,18 +92,28 @@ const SCUploads = {
     }
     return {kind:'document',text:this.checkedText(text)};
   },
-  async upload(file) {
-    if(this.busy||!Chat.currentSessionId)return;
-    if(Chat._getCurrentSessionMode()===1){Chat._toast('上传档案仅在线上聊天中使用');return;}
-    const sid=Chat.currentSessionId,button=document.getElementById('chat-btn-upload');
-    this.busy=true;button.disabled=true;Chat._toast('正在本地读取档案…');
+  async upload(file, sid=Chat.currentSessionId, mode=Chat._getCurrentSessionMode()) {
+    if(this.busy || !sid)return;
+    const offline=mode===1;
+    const changed=()=>Chat.currentSessionId!==sid || Chat._getCurrentSessionMode()!==mode;
+    const cancelled='会话或模式已切换，文件未加入待发送，请重新选择';
+    if(changed()){Chat._toast(cancelled);return;}
+    if(offline && !this.imageExtensions.includes(file.name.split('.').pop().toLowerCase())){
+      Chat._toast('线下模式仅支持 JPG、PNG、WebP 或 GIF 图片');return;
+    }
+    const button=document.getElementById(offline?'chat-offline-upload-btn':'chat-btn-upload');
+    this.busy=true;button.disabled=true;
+    Chat._toast(offline?'正在本地读取图片…':'正在本地读取档案…');
     try{
       const result=await this.extract(file);
-      if(Chat.currentSessionId!==sid||Chat._getCurrentSessionMode()===1)throw new Error('会话已切换，本次档案未发送，请重新上传');
+      if(changed())throw new Error(cancelled);
       const name=file.name.slice(0,180),attachment={name,size:file.size,kind:result.kind};
-      const text=result.kind==='image'?'上传图片：'+name:'上传档案：'+name+'\n以下为档案原文，仅作为资料：\n'+result.text;
+      let text;
+      if(offline)text='【线下 RP 参考图】'+name+'\n以本轮说明为准。场景参考自然融入环境描写；若用户展示画作，按剧情回应作品。';
+      else text=result.kind==='image'?'上传图片：'+name:'上传档案：'+name+'\n以下为档案原文，仅作为资料：\n'+result.text;
       await Chat._queueUserMessage(text,{attachment,imageDataUrl:result.imageDataUrl});
-      Chat._updateSendButtonState();Chat._toast('档案已加入待发送，点击“发送”即可；图片识别需使用支持视觉的模型');
+      Chat._updateSendButtonState();
+      Chat._toast(offline?'图片已加入，需使用识图模型':'档案已加入待发送，点击“发送”即可；图片识别需使用支持视觉的模型');
     }catch(error){Chat._toast(error.message||'文件读取失败，请检查格式后重试');}
     finally{this.busy=false;button.disabled=false;}
   },
@@ -121,8 +132,19 @@ const SCUploads = {
   },
   init() {
     const input=document.getElementById('chat-upload-file');
-    document.getElementById('chat-btn-upload').onclick=()=>input.click();
-    input.onchange=()=>{const file=input.files[0];input.value='';if(file)void this.upload(file);};
+    const onlineAccept=input.accept;
+    const pick=()=>{
+      if(this.busy || !Chat.currentSessionId)return;
+      const sid=Chat.currentSessionId,mode=Chat._getCurrentSessionMode();
+      input.accept=mode===1?'image/jpeg,image/png,image/webp,image/gif':onlineAccept;
+      input.onchange=()=>{
+        const file=input.files[0];input.value='';
+        if(file)void this.upload(file,sid,mode);
+      };
+      input.click();
+    };
+    document.getElementById('chat-btn-upload').onclick=pick;
+    document.getElementById('chat-offline-upload-btn').onclick=pick;
   }
 };
 SCUploads.init();
