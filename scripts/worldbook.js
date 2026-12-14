@@ -6,7 +6,7 @@ function wbCoerceEnabled(raw) {
   if (raw === true || raw === 1 || raw === '1') return true;
   if (typeof raw === 'string') {
     const s = raw.trim().toLowerCase();
-    if (s === 'false' || s === 'no' || s === 'off') return false;
+    if (s === '0' || s === 'false' || s === 'no' || s === 'off') return false;
     if (s === 'true' || s === 'yes' || s === 'on') return true;
   }
   return true;
@@ -65,27 +65,6 @@ const Worldbook = {
         void this.renderWorldbooks();
       });
     }
-  },
-
-  async _buildGlobalEntriesArray() {
-    let raw = null;
-    try {
-      raw = await Storage.worldbookGlobalGet();
-    } catch (e) {}
-    if (typeof raw === 'string') {
-      try {
-        raw = JSON.parse(raw);
-      } catch (e) {
-        raw = null;
-      }
-    }
-    let arr = [];
-    if (Array.isArray(raw)) arr = raw;
-    else if (raw && typeof raw === 'object' && Array.isArray(raw.entries)) arr = raw.entries;
-    else if (raw && typeof raw === 'object' && Array.isArray(raw.character_book?.entries)) {
-      arr = raw.character_book.entries;
-    }
-    return Array.isArray(arr) ? arr : [];
   },
 
   /**
@@ -176,6 +155,9 @@ const Worldbook = {
         </label>
         <input class="yd-forum-compose__input" id="yd-worldbook-title" placeholder="条目标题（可选）" maxlength="48" value="${this.escapeHtml(commentInit)}">
         ${scopeRowHtml}
+        <label class="wb-group-label" for="wb-group-name">上级菜单</label>
+        <input class="yd-forum-compose__input" id="wb-group-name" maxlength="80" list="wb-group-options" placeholder="输入或选择菜单，留空为未分组" value="${this.escapeHtml(opts.groupName || '')}">
+        <datalist id="wb-group-options"></datalist>
         <input class="yd-forum-compose__input" id="yd-worldbook-keys" placeholder="关键词（逗号/顿号分隔，可留空表示常驻）" style="margin-top:10px;" value="${this.escapeHtml(keysInit)}">
         <textarea class="yd-forum-compose__textarea" id="yd-worldbook-content" placeholder="世界书内容（必填，用于描述规则、背景、设定等）" maxlength="100000" style="margin-top:10px;">${this.escapeHtml(contentInit)}</textarea>
         <div class="yd-forum-picker__footer" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:nowrap;">
@@ -213,6 +195,15 @@ const Worldbook = {
       scopeTypeEl.addEventListener('change', syncScopeCharacterVisible);
       syncScopeCharacterVisible();
     }
+    const suggestions = modal.querySelector('#wb-group-options');
+    const populate = () => {
+      const scope = scopeTypeEl?.value === 'character' ? scopeCharacterEl.value : '';
+      const names = opts.groupNames || this._groupNames?.get(scope) || [];
+      suggestions.replaceChildren(...Array.from(names, name => new Option(name, name)));
+    };
+    scopeTypeEl?.addEventListener('change', populate);
+    scopeCharacterEl?.addEventListener('change', populate);
+    populate();
     if (saveBtn && typeof onSave === 'function') {
       saveBtn.addEventListener('click', async () => {
         const titleEl = document.getElementById('yd-worldbook-title');
@@ -231,6 +222,7 @@ const Worldbook = {
         }
 
         const payload = {
+          _wbGroup: modal.querySelector('#wb-group-name').value.trim(),
           enabled: enabledEl ? !!enabledEl.checked : true,
           comment,
           keys,
@@ -244,12 +236,15 @@ const Worldbook = {
           return;
         }
 
+        if (saveBtn.disabled) return;
+        saveBtn.disabled = true;
         try {
           await onSave(payload);
           close();
         } catch (e) {
+          saveBtn.disabled = false;
           console.error('[worldbook] openEntryModal onSave failed', e);
-          alert('保存失败，请稍后再试。');
+          alert(e.message || '保存失败，请稍后再试。');
         }
       });
     }
@@ -261,7 +256,7 @@ const Worldbook = {
           const r = await onDelete();
           if (r === false) return;
         } catch (e) {
-          console.error('[worldbook] openEntryModal onDelete failed', e);
+          alert(e.message || '删除失败，请稍后再试。');
           return;
         }
         close();
@@ -274,48 +269,44 @@ const Worldbook = {
     }
   },
 
-  async openEditDialog(index) {
-    const arr = await this._buildGlobalEntriesArray();
-    const existing = (Array.isArray(arr) && index >= 0 && index < arr.length) ? arr[index] : null;
+  async openEditDialog(id) {
+    const book = await Storage.worldbookGlobalGet();
+    const existing = book?.entries.find(row => row._wbId === id);
     if (!existing) {
+      await this.renderWorldbooks();
       return;
     }
 
     const keysInit = (() => {
       const keys = Array.isArray(existing.keys) ? existing.keys : [];
-      const sk = Array.isArray(existing.secondary_keys) ? existing.secondary_keys : [];
+      const sk = [...(Array.isArray(existing.secondary_keys) ? existing.secondary_keys : []), ...(Array.isArray(existing.secondaryKeys) ? existing.secondaryKeys : [])];
       const all = [...keys, ...sk].map(s => String(s || '').trim()).filter(Boolean);
       return all.join(', ');
     })();
 
     this.openEntryModal({
       titleBar: '编辑世界书条目',
-      enabled: existing.enabled !== false,
+      enabled: wbCoerceEnabled(existing.enabled),
+      groupName: existing._wbGroup,
       comment: String(existing.comment || '').trim(),
       keysText: keysInit,
       content: String(existing.content || existing.value || existing.entry || '').trim(),
       showDelete: true,
       onSave: async (payload) => {
-        const nextArr = await this._buildGlobalEntriesArray();
-        if (!(Array.isArray(nextArr) && index >= 0 && index < nextArr.length)) {
-          return;
-        }
-        nextArr[index] = {
-          enabled: payload.enabled,
-          comment: payload.comment,
-          content: payload.content,
-          keys: payload.keys,
-          secondary_keys: []
-        };
-        await Storage.worldbookGlobalSet({ entries: nextArr });
+        await WorldbookStore.edit(rows => {
+          const row = rows.find(it => it._wbId === existing._wbId);
+          if (!row || row._wbRev !== existing._wbRev) throw Error('条目已更新，请重新打开');
+          this.applyEntryFields(row, payload);
+        });
         await this.renderWorldbooks();
       },
       onDelete: async () => {
         if (!confirm('确定删除这条世界书？')) return false;
-        const nextArr = await this._buildGlobalEntriesArray();
-        if (!(Array.isArray(nextArr) && index >= 0 && index < nextArr.length)) return false;
-        nextArr.splice(index, 1);
-        await Storage.worldbookGlobalSet({ entries: nextArr });
+        await WorldbookStore.edit(rows => {
+          const at = rows.findIndex(it => it._wbId === existing._wbId && it._wbRev === existing._wbRev);
+          if (at < 0) throw Error('条目已更新，请重新打开');
+          rows.splice(at, 1);
+        });
         await this.renderWorldbooks();
       }
     });
@@ -338,15 +329,7 @@ const Worldbook = {
           const ok = await this._appendCharacterWorldbookEntry(payload.characterId, payload);
           if (!ok) throw new Error('append character worldbook failed');
         } else {
-          const arr = await this._buildGlobalEntriesArray();
-          arr.push({
-            enabled: payload.enabled,
-            comment: payload.comment,
-            content: payload.content,
-            keys: payload.keys,
-            secondary_keys: []
-          });
-          await Storage.worldbookGlobalSet({ entries: arr });
+          await WorldbookStore.edit(rows => rows.push(this.applyEntryFields({}, payload)));
         }
         await this.renderWorldbooks();
       }
@@ -360,6 +343,8 @@ const Worldbook = {
         if (State) State.worldbookCharacterFilterId = null;
       }
     } catch (e) {}
+    const heading = document.querySelector('#worldbook-section-character .yd-worldbook-section__title');
+    if (heading) heading.textContent = State.worldbookReturnPage === 'page-chat' ? '当前会话 · 角色世界书' : '角色世界书';
     // 允许每次进入都刷新（保证新建/编辑后立即生效）
     await this.renderWorldbooks();
     this._renderedOnce = true;
@@ -372,6 +357,12 @@ const Worldbook = {
       .replaceAll('>', '&gt;')
       .replaceAll('"', '&quot;')
       .replaceAll("'", '&#039;');
+  },
+
+  applyEntryFields(row, payload) {
+    Object.assign(row, { enabled: payload.enabled, comment: payload.comment, content: payload.content, keys: payload.keys, secondary_keys: [], _wbGroup: payload._wbGroup || '' });
+    delete row.secondaryKeys;
+    return row;
   },
 
   _extractEntriesFromBook(characterBook) {
@@ -400,7 +391,9 @@ const Worldbook = {
           comment,
           content,
           keys,
-          secondaryKeys
+          secondaryKeys,
+          groupName: String(it._wbGroup || ''),
+          _wbId: it._wbId
         };
       });
   },
@@ -456,7 +449,7 @@ const Worldbook = {
     }
 
     // 主屏进入：展示所有角色的角色世界书（按角色分组）
-    if (typeof Chat === 'undefined' || !Chat.currentSessionId) {
+    if (State.worldbookReturnPage !== 'page-chat' || typeof Chat === 'undefined' || !Chat.currentSessionId) {
       try {
         const all = await Storage.dbGetAll('characters');
         const rows = Array.isArray(all) ? all : [];
@@ -516,120 +509,44 @@ const Worldbook = {
     return out;
   },
 
-  async _updateCharacterWorldbookEntry({ charId, sourceType, sourceIndex, sourceKey, payload, remove = false }) {
-    if (!charId) return false;
-    let record = null;
-    try {
-      record = await Storage.dbGet('characters', charId);
-    } catch (e) {
-      console.error('[worldbook] load character failed', e);
-      alert('加载角色失败，无法保存世界书。');
-      return false;
-    }
-    if (!record) {
-      alert('未找到对应角色，无法保存世界书。');
-      return false;
-    }
-
-    const data = (record.data && typeof record.data === 'object') ? record.data : record;
-    if (!data.character_book || typeof data.character_book !== 'object') {
-      data.character_book = { entries: [] };
-    }
-    if (!data.character_book.entries || (typeof data.character_book.entries !== 'object')) {
-      data.character_book.entries = [];
-    }
-
-    const entries = data.character_book.entries;
-    if (Array.isArray(entries)) {
-      const idx = Number(sourceIndex);
-      if (!(Number.isFinite(idx) && idx >= 0 && idx < entries.length)) return false;
-      if (remove) {
-        entries.splice(idx, 1);
-      } else {
-        const base = entries[idx] && typeof entries[idx] === 'object' ? { ...entries[idx] } : {};
-        entries[idx] = {
-          ...base,
-          enabled: payload.enabled,
-          comment: payload.comment,
-          content: payload.content,
-          keys: payload.keys,
-          secondary_keys: []
-        };
-      }
-    } else if (entries && typeof entries === 'object') {
-      const k = String(sourceKey || '').trim();
-      if (!k || !(k in entries)) return false;
-      if (remove) {
-        delete entries[k];
-      } else {
-        const base = entries[k] && typeof entries[k] === 'object' ? { ...entries[k] } : {};
-        entries[k] = {
-          ...base,
-          enabled: payload.enabled,
-          comment: payload.comment,
-          content: payload.content,
-          keys: payload.keys,
-          secondary_keys: []
-        };
-      }
-    } else {
-      return false;
-    }
-
-    if (record.data && typeof record.data === 'object') {
-      record.data.character_book = data.character_book;
-    } else {
-      record.character_book = data.character_book;
-    }
-
-    await Storage.dbPut('characters', record);
-    return true;
+  // Read and change a single character in one transaction, including batch menu actions.
+  async editCharacterEntries(charId, change) {
+    await new Promise((resolve, reject) => {
+      const tx = Storage.db.transaction('characters', 'readwrite');
+      const store = tx.objectStore('characters'), req = store.get(charId);
+      let cause;
+      req.onsuccess = () => {
+        try {
+          const record = req.result;
+          if (!record) throw Error('未找到对应角色');
+          const data = record.data && typeof record.data === 'object' ? record.data : record;
+          const book = this._extractCharacterBook(record) || {};
+          if (!book.entries || typeof book.entries !== 'object') book.entries = [];
+          change(book.entries);
+          data.character_book = book;
+          record._syncAt = Date.now();
+          record.updatedAt = Math.max(record._syncAt, (Number(record.updatedAt) || 0) + 1);
+          store.put(record);
+        } catch (error) { cause = error; tx.abort(); }
+      };
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(cause || tx.error || Error('角色世界书保存失败'));
+    });
+    if (typeof Chat !== 'undefined') Chat.invalidateCharacterCache?.();
   },
 
   async _appendCharacterWorldbookEntry(charId, payload) {
-    if (!charId) return false;
-    let record = null;
-    try {
-      record = await Storage.dbGet('characters', charId);
-    } catch (e) {
-      console.error('[worldbook] append character entry load failed', e);
-      return false;
-    }
-    if (!record) return false;
-
-    const data = (record.data && typeof record.data === 'object') ? record.data : record;
-    if (!data.character_book || typeof data.character_book !== 'object') {
-      data.character_book = {};
-    }
-    if (!data.character_book.entries || typeof data.character_book.entries !== 'object') {
-      data.character_book.entries = [];
-    }
-    const entry = {
-      enabled: payload.enabled,
-      comment: payload.comment,
-      content: payload.content,
-      keys: Array.isArray(payload.keys) ? payload.keys : [],
-      secondary_keys: []
-    };
-    if (Array.isArray(data.character_book.entries)) {
-      data.character_book.entries.push(entry);
-    } else {
-      const key = `yd_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      data.character_book.entries[key] = entry;
-    }
-
-    if (record.data && typeof record.data === 'object') {
-      record.data.character_book = data.character_book;
-    } else {
-      record.character_book = data.character_book;
-    }
-    await Storage.dbPut('characters', record);
+    await this.editCharacterEntries(charId, entries => {
+      const entry = this.applyEntryFields({}, payload);
+      if (Array.isArray(entries)) entries.push(entry);
+      else entries[State.generateId()] = entry;
+    });
     return true;
   },
 
   async _loadSessionCharactersForCreate() {
     const out = [];
-    if (typeof Chat === 'undefined' || !Chat.currentSessionId) {
+    if (State.worldbookReturnPage !== 'page-chat' || typeof Chat === 'undefined' || !Chat.currentSessionId) {
       // 主屏幕进入世界书页时没有“当前会话”，这里回退到全角色列表
       try {
         const all = await Storage.dbGetAll('characters');
@@ -695,34 +612,26 @@ const Worldbook = {
     const keysText = [...(entry.keys || []), ...(entry.secondaryKeys || [])].join(', ');
     this.openEntryModal({
       titleBar: `${slot.characterName || '角色'} · 编辑世界书`,
+      groupName: entry.groupName,
+      groupNames: this._groupNames?.get(slot.characterId),
       enabled: entry.enabled !== false,
       comment: String(entry.comment || '').trim(),
       keysText,
       content: String(entry.content || '').trim(),
       showDelete: true,
       onSave: async (payload) => {
-        const ok = await this._updateCharacterWorldbookEntry({
-          charId: slot.characterId,
-          sourceType: entry._sourceType,
-          sourceIndex: entry._sourceIndex,
-          sourceKey: entry._sourceKey,
-          payload,
-          remove: false
+        await this.editCharacterEntries(slot.characterId, rows => {
+          this.applyEntryFields(WorldbookGroups.resolve(rows, entry), payload);
         });
-        if (!ok) throw new Error('save character worldbook failed');
         await this.renderWorldbooks();
       },
       onDelete: async () => {
         if (!confirm('确定删除这条角色世界书？')) return false;
-        const ok = await this._updateCharacterWorldbookEntry({
-          charId: slot.characterId,
-          sourceType: entry._sourceType,
-          sourceIndex: entry._sourceIndex,
-          sourceKey: entry._sourceKey,
-          payload: null,
-          remove: true
+        await this.editCharacterEntries(slot.characterId, rows => {
+          WorldbookGroups.resolve(rows, entry);
+          if (Array.isArray(rows)) rows.splice(entry._sourceIndex, 1);
+          else delete rows[entry._sourceKey];
         });
-        if (!ok) return false;
         await this.renderWorldbooks();
       }
     });
@@ -760,8 +669,7 @@ const Worldbook = {
     container.querySelectorAll('.yd-worldbook-edit-btn').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        const idx = Number(btn.getAttribute('data-worldbook-index'));
-        if (Number.isFinite(idx)) this.openEditDialog(idx);
+        this.openEditDialog(btn.dataset.worldbookId);
       });
     });
     container.querySelectorAll('.yd-worldbook-edit-char').forEach((btn) => {
@@ -818,7 +726,7 @@ const Worldbook = {
       if (Number.isFinite(charEditSlot)) {
         editBtn.setAttribute('data-worldbook-char-slot', String(charEditSlot));
       } else {
-        editBtn.setAttribute('data-worldbook-index', String(editIndex));
+        editBtn.dataset.worldbookId = entry._wbId;
       }
       editBtn.title = '编辑';
       editBtn.setAttribute('aria-label', '编辑');
@@ -871,60 +779,37 @@ const Worldbook = {
   },
 
   async renderWorldbooks() {
-    this._charWorldbookEditSlots = [];
+    const render = this._renderToken = (this._renderToken || 0) + 1;
     const globalListEl = document.getElementById('worldbook-global-list');
     const charListEl = document.getElementById('worldbook-character-list');
     if (!globalListEl) return;
 
-    globalListEl.innerHTML = '';
-    if (charListEl) charListEl.innerHTML = '';
-
-    // 1) 全局：仅从 IndexedDB kv 读取（首读时从旧 localStorage 迁入）
-    let globalRaw = null;
-    try {
-      globalRaw = await Storage.worldbookGlobalGet();
-    } catch (e) {}
-    if (typeof globalRaw === 'string') {
-      try {
-        globalRaw = JSON.parse(globalRaw);
-      } catch (e) {
-        globalRaw = null;
-      }
-    }
-
-    let globalEntriesArray = [];
-    if (Array.isArray(globalRaw)) globalEntriesArray = globalRaw;
-    else if (globalRaw && typeof globalRaw === 'object') {
-      if (Array.isArray(globalRaw.entries)) globalEntriesArray = globalRaw.entries;
-      else if (Array.isArray(globalRaw.character_book?.entries)) globalEntriesArray = globalRaw.character_book.entries;
-    }
-
-    // 「当前」标签表示会话/角色范围内一览，不按 enabled 过滤（否则会隐藏关闭项、序号与存储错位）
-    const globalEntriesRaw = this._extractEntriesFromBook({ entries: globalEntriesArray });
-    const globalEntries = globalEntriesRaw;
-    if (!globalEntries.length) {
-      globalListEl.innerHTML =
-        '<div style="color:#888;font-size:13px;padding:12px;">暂无全局世界书条目</div>';
-    } else {
-      const collapsiblePrefix = `wb-${Date.now()}`;
-      globalEntries.forEach((e, idx) =>
-        this._renderEntryItem(e, globalListEl, '', idx, collapsiblePrefix)
-      );
-      this._bindWorldbookListInteractions(globalListEl);
-    }
+    // Keep the old list mounted during reads so a batch action doesn't jump back to the top.
+    const [global, characters] = await Promise.allSettled([
+      Storage.worldbookGlobalGet(), this._loadCharacterWorldbookSections()
+    ]);
+    if (render !== this._renderToken) return;
+    const scroller = globalListEl.closest('.yd-worldbook-content');
+    const scrollTop = scroller?.scrollTop || 0;
+    this._groupNames = new Map();
+    this._charWorldbookEditSlots = [];
+    globalListEl.replaceChildren();
+    const globalEntries = this._extractEntriesFromBookWithSource(global.value);
+    if (global.status === 'rejected') globalListEl.textContent = '全局世界书读取失败，请重新打开';
+    else if (!globalEntries.length) globalListEl.textContent = '暂无全局世界书条目';
+    else WorldbookGroups.render(globalListEl, '', globalEntries, (entry, list, prefix) => {
+      this._renderEntryItem(entry, list, '', entry._sourceIndex, prefix);
+    });
 
     if (charListEl) {
       try {
-        const sections = await this._loadCharacterWorldbookSections();
-        const filteredSections = sections;
-        if (!filteredSections.length) {
+        if (characters.status === 'rejected') throw characters.reason;
+        if (!characters.value.length) {
           charListEl.innerHTML =
-            '<div style="color:#888;font-size:13px;padding:12px;">暂无角色世界书条目（若无会话，可从主屏进入并选择「角色世界书」查看全部角色）</div>';
+            '<div style="color:#888;font-size:13px;padding:12px;">暂无角色世界书条目</div>';
         } else {
           charListEl.innerHTML = '';
-          const groupPrefix = `wb-group-${Date.now()}`;
-          for (let s = 0; s < filteredSections.length; s++) {
-            const sec = filteredSections[s];
+          for (const sec of characters.value) {
             const group = document.createElement('div');
             group.className = 'yd-worldbook-role-group';
             const title = document.createElement('div');
@@ -936,18 +821,11 @@ const Worldbook = {
             group.appendChild(list);
             charListEl.appendChild(group);
 
-            const prefix = `${groupPrefix}-${s}`;
-            for (let j = 0; j < (sec.entries || []).length; j++) {
-              const entry = sec.entries[j];
+            WorldbookGroups.render(list, sec.characterId, sec.entries, (entry, container, prefix) => {
               const slot = this._charWorldbookEditSlots.length;
-              this._charWorldbookEditSlots.push({
-                characterId: sec.characterId,
-                characterName: sec.characterName,
-                entry
-              });
-              this._renderEntryItem(entry, list, sec.characterName, null, `${prefix}-${j}`, slot);
-            }
-            this._bindWorldbookListInteractions(list);
+              this._charWorldbookEditSlots.push({ characterId: sec.characterId, characterName: sec.characterName, entry });
+              this._renderEntryItem(entry, container, sec.characterName, null, prefix + '-' + slot, slot);
+            });
           }
         }
       } catch (e) {
@@ -957,6 +835,7 @@ const Worldbook = {
     }
 
     this._applyFilterVisibility();
+    if (scroller) scroller.scrollTop = scrollTop;
   }
 };
 

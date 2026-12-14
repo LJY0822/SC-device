@@ -388,101 +388,31 @@ const Storage = {
       : 'worldbook_global_entries';
   },
 
+  _defaultWorldbookEntry() {
+    const entryName = '官方推荐状态栏';
+    const entryContent = [
+      '每次回复的结尾必须带上状态栏',
+      '状态栏标准格式：',
+      '/<状态>([\\s\\S]*?)<\\/状态>|<心声>([\\s\\S]*?)<\\/心声>|<记忆>([\\s\\S]*?)<\\/记忆>/g',
+      '',
+      '示例：',
+      '<状态>正在努力工作，但眼神有些飘忽</状态>',
+      '<心声>等会儿下班去吃那家超赞的舒芙蕾吧！</心声>',
+      '<记忆>对方曾在三月份提到过对花粉过敏</记忆>',
+      '',
+      '状态栏要求：内容要求足够详细'
+    ].join('\n');
+
+    return { enabled: false, comment: entryName, content: entryContent, keys: [], secondary_keys: [] };
+  },
+
   async worldbookGlobalGet() {
-    const key = this._worldbookGlobalKey();
-    if (!this.db) return null;
-    const ensureDefaultStatusBarEntry = async (rawValue) => {
-      const entryName = '官方推荐状态栏';
-      const entryContent = [
-        '每次回复的结尾必须带上状态栏',
-        '状态栏标准格式：',
-        '/<状态>([\\s\\S]*?)<\\/状态>|<心声>([\\s\\S]*?)<\\/心声>|<记忆>([\\s\\S]*?)<\\/记忆>/g',
-        '',
-        '示例：',
-        '<状态>正在努力工作，但眼神有些飘忽</状态>',
-        '<心声>等会儿下班去吃那家超赞的舒芙蕾吧！</心声>',
-        '<记忆>对方曾在三月份提到过对花粉过敏</记忆>',
-        '',
-        '状态栏要求：内容要求足够详细'
-      ].join('\n');
-
-      const normalizeToEntriesArray = (value) => {
-        if (value == null) return { containerType: 'object', entries: [] };
-        let parsed = value;
-        if (typeof parsed === 'string') {
-          try {
-            parsed = JSON.parse(parsed);
-          } catch (e) {
-            return { containerType: 'object', entries: [] };
-          }
-        }
-        if (Array.isArray(parsed)) return { containerType: 'array', entries: parsed };
-        if (parsed && typeof parsed === 'object') {
-          if (Array.isArray(parsed.entries)) return { containerType: 'object', entries: parsed.entries };
-          if (parsed.character_book && Array.isArray(parsed.character_book.entries)) {
-            return { containerType: 'character_book', entries: parsed.character_book.entries };
-          }
-        }
-        return { containerType: 'object', entries: [] };
-      };
-
-      const { containerType, entries } = normalizeToEntriesArray(rawValue);
-      const arr = Array.isArray(entries) ? entries.filter(it => it && typeof it === 'object') : [];
-      const exists = arr.some((it) => String(it.comment || '').trim() === entryName);
-      if (exists) return { changed: false, value: rawValue };
-
-      const nextArr = arr.concat([{
-        enabled: false,
-        comment: entryName,
-        content: entryContent,
-        keys: [],
-        secondary_keys: []
-      }]);
-
-      let nextValue = null;
-      if (containerType === 'array') {
-        nextValue = nextArr;
-      } else if (containerType === 'character_book') {
-        nextValue = { character_book: { entries: nextArr } };
-      } else {
-        nextValue = { entries: nextArr };
-      }
-
-      try {
-        await this.kvSet(key, nextValue);
-        try { localStorage.removeItem(key); } catch (e) {}
-      } catch (e) {
-        // kv 写入失败时，至少返回补齐后的内存值，不阻塞调用链
-      }
-      return { changed: true, value: nextValue };
-    };
-
-    let v = await this.kvGet(key);
-    if (v != null) {
-      const r = await ensureDefaultStatusBarEntry(v);
-      return r.value;
-    }
-    try {
-      const legacy = this.get(key);
-      if (legacy != null) {
-        const r = await ensureDefaultStatusBarEntry(legacy);
-        return r.value;
-      }
-    } catch (e) {}
-    const r = await ensureDefaultStatusBarEntry(null);
-    return r.value;
+    return this.db ? WorldbookStore.read() : null;
   },
 
   async worldbookGlobalSet(value) {
-    const key = this._worldbookGlobalKey();
-    if (!this.db) {
-      console.warn('[Storage] worldbookGlobalSet: IndexedDB 未初始化，全局世界书未保存');
-      return;
-    }
-    await this.kvSet(key, value);
-    try {
-      localStorage.removeItem(key);
-    } catch (e) {}
+    const entries = WorldbookStore.rows(value);
+    return WorldbookStore.edit(rows => { rows.splice(0, rows.length, ...entries); });
   },
 
   _globalRegexKey() {
@@ -594,6 +524,7 @@ const Storage = {
 
   // IndexedDB操作
   async dbAdd(storeName, data) {
+    if (storeName === 'characters') data = { ...data, updatedAt: Math.max(Date.now(), (Number(data.updatedAt) || 0) + 1) };
     if(typeof SCSync!=='undefined'&&(SCSync.STORES.includes(storeName)||(storeName==='kv'&&SCSync.sharedKv(data?.key))))data={...data,_syncAt:Date.now()};
     const tx = this.db.transaction(storeName, 'readwrite');
     const store = tx.objectStore(storeName);
@@ -605,6 +536,7 @@ const Storage = {
   },
   
   async dbPut(storeName, data, options = {}) {
+    if (storeName === 'characters' && !options.syncImport) data = { ...data, updatedAt: Math.max(Date.now(), (Number(data.updatedAt) || 0) + 1) };
     if(!options.syncImport&&typeof SCSync!=='undefined'&&(SCSync.STORES.includes(storeName)||(storeName==='kv'&&SCSync.sharedKv(data?.key))))data={...data,_syncAt:Date.now()};
     const tx = this.db.transaction(storeName, 'readwrite');
     const store = tx.objectStore(storeName);

@@ -1067,8 +1067,8 @@ const ChatMessageBuilder = {
     for (const entry of entries) {
       if (!entry || typeof entry !== 'object') continue;
       
-      // 检查是否禁用：只有明确设置为 false 才跳过
-      if (entry.enabled === false) {
+      // 旧导入条目也可能使用数字或字符串记录停用状态。
+      if (entry.enabled === false || entry.enabled === 0 || /^(false|0|no|off)$/i.test(String(entry.enabled).trim())) {
         continue; // 禁用的世界书不包含
       }
       

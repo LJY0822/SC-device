@@ -1291,6 +1291,7 @@ const Character = {
     if (typeof Worldbook !== 'undefined' && Worldbook.openEntryModal) {
       Worldbook.openEntryModal({
         titleBar: '新增世界书条目',
+        groupNames: WorldbookGroups.names(this.normalizeCard(this.currentRawData).character_book?.entries),
         enabled: true,
         comment: '',
         keysText: '',
@@ -1299,6 +1300,7 @@ const Character = {
         onSave: (payload) => {
           const entries = this._ensureMutableCharacterBook();
           const row = {
+            _wbGroup: payload._wbGroup,
             enabled: !!payload.enabled,
             content: payload.content
           };
@@ -1949,12 +1951,15 @@ const Character = {
           const e = item.ref;
           const isObj = e && typeof e === 'object';
           const comment = isObj ? (e.comment || '') : '';
-          const enabled = isObj ? e.enabled : undefined;
+          const enabled = isObj ? wbCoerceEnabled(e.enabled) : undefined;
           const content = isObj ? (e.content || e.value || e.entry || '') : '';
           
           // 提取关键字信息
           const keys = Array.isArray(e?.keys) ? e.keys : [];
-          const secondaryKeys = Array.isArray(e?.secondary_keys) ? e.secondary_keys : [];
+          const secondaryKeys = [
+            ...(Array.isArray(e?.secondary_keys) ? e.secondary_keys : []),
+            ...(Array.isArray(e?.secondaryKeys) ? e.secondaryKeys : [])
+          ];
           const allKeys = [...keys, ...secondaryKeys]
             .map(k => String(k || '').trim())
             .filter(k => k.length > 0);
@@ -2136,6 +2141,7 @@ const Character = {
 
   _applyWorldBookPayloadToRef(ref, payload) {
     if (!ref || typeof ref !== 'object' || !payload) return;
+    ref._wbGroup = payload._wbGroup;
     ref.enabled = !!payload.enabled;
     const commentVal = String(payload.comment || '').trim();
     if (commentVal) ref.comment = commentVal;
@@ -2145,6 +2151,7 @@ const Character = {
     else delete ref.keys;
 
     delete ref.secondary_keys;
+    delete ref.secondaryKeys;
 
     const text = String(payload.content || '');
     if ('content' in ref || (!('value' in ref) && !('entry' in ref))) {
@@ -2184,14 +2191,16 @@ const Character = {
 
     const currentKeys = Array.isArray(ref.keys) ? ref.keys : [];
     const currentSecondaryKeys = Array.isArray(ref.secondary_keys) ? ref.secondary_keys : [];
-    const keysText = [...currentKeys, ...currentSecondaryKeys]
+    const keysText = [...currentKeys, ...currentSecondaryKeys, ...(Array.isArray(ref.secondaryKeys) ? ref.secondaryKeys : [])]
       .map((k) => String(k || '').trim())
       .filter(Boolean)
       .join(', ');
 
     Worldbook.openEntryModal({
       titleBar: '编辑世界书条目',
-      enabled: ref.enabled !== false,
+      enabled: wbCoerceEnabled(ref.enabled),
+      groupName: ref._wbGroup,
+      groupNames: WorldbookGroups.names(this._bookEntriesCache.map(item => item.ref)),
       comment: String(ref.comment ?? '').trim(),
       keysText,
       content: String(ref.content || ref.value || ref.entry || ''),
@@ -2531,6 +2540,8 @@ const Character = {
       description,
       first_mes,
       createdAt: (baseRaw && baseRaw.createdAt) ? baseRaw.createdAt : Date.now(),
+      updatedAt: Math.max(Date.now(), (Number(baseRaw?.updatedAt) || 0) + 1),
+      _syncAt: Date.now(),
       data: {
         ...(baseRaw && baseRaw.data && typeof baseRaw.data === 'object' ? baseRaw.data : {}),
         name: name,

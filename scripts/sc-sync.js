@@ -33,7 +33,12 @@ const SCSync = {
     let rows;
     if(Storage.db?.transaction){const keys=(await this._allKeys('kv')).filter(key=>this.sharedKv(key));rows=(await Promise.all(keys.map(key=>Storage.dbGet('kv',key)))).filter(Boolean);}else rows=(await Storage.dbGetAll('kv')||[]).filter(r=>this.sharedKv(r.key));
     const latest=rows.filter(r=>r.key.startsWith('sc_terminal_daily_v1_')).sort((a,b)=>b.key.localeCompare(a.key))[0]?.key;
-    return {local,kv:rows.filter(r=>(!r.key.startsWith('sc_terminal_daily_v1_')||r.key===latest)&&(!r.key.startsWith('sc_roster_v1_')||Number(r._syncAt||r.updatedAt||0)>since)).map(r=>({key:r.key,value:r.value,modifiedAt:Number(r._syncAt||r.updatedAt)||0}))};
+    const kv=rows.filter(r=>(!r.key.startsWith('sc_terminal_daily_v1_')||r.key===latest)&&(!r.key.startsWith('sc_roster_v1_')||Number(r._syncAt||r.updatedAt||0)>since)).map(r=>({key:r.key,value:r.value,modifiedAt:Number(r._syncAt||r.updatedAt)||0}));
+    if (typeof WorldbookStore !== 'undefined') {
+      const patch = await WorldbookStore.delta(await this._worldbookSince(since));
+      if (patch) kv.push(patch);
+    }
+    return {local,kv};
   },
   mergePresets(local,incoming,device){
     const array=Array.isArray(local)||Array.isArray(incoming),entries=v=>Array.isArray(v)?v.filter(r=>r&&r.id).map(r=>[r.id,r]):Object.entries(v&&typeof v==='object'?v:{});
@@ -67,7 +72,18 @@ const SCSync = {
       let value=row.value;if(row.key==='current_api_config')value=idMaps.api_config_presets?.[value]||value;if(row.key==='current_image_gen_config')value=idMaps.image_gen_config_presets?.[value]||value;
       Storage.set(row.key,value);changed++;
     }
-    for(const row of Array.isArray(settings.kv)?settings.kv:[]){if(!row||!this.sharedKv(row.key))continue;const prior=await Storage.dbGet('kv',row.key);if(!prior||Number(row.modifiedAt||0)>=Number(prior._syncAt||prior.updatedAt||0)){await Storage.dbPut('kv',{key:row.key,value:row.value,_syncAt:Number(row.modifiedAt)||0},{syncImport:true});changed++;}}
+    for (const row of Array.isArray(settings.kv) ? settings.kv : []) {
+      if (row && typeof WorldbookStore !== 'undefined' && row.key === WorldbookStore.key) {
+        if (await WorldbookStore.merge(row.value)) changed++;
+        continue;
+      }
+      if (!row || !this.sharedKv(row.key)) continue;
+      const prior = await Storage.dbGet('kv', row.key);
+      if (!prior || Number(row.modifiedAt || 0) >= Number(prior._syncAt || prior.updatedAt || 0)) {
+        await Storage.dbPut('kv', {key: row.key, value: row.value, _syncAt: Number(row.modifiedAt) || 0}, {syncImport: true});
+        changed++;
+      }
+    }
     return changed;
   },
 
@@ -101,6 +117,7 @@ const SCSync = {
 
   // 分块读取并按时间筛选：相册、音乐里是 Blob，整表 getAll 会把几百兆图片一次性读进内存
   async _pickChanged(name, since) {
+    if (name === 'characters') since = await this._worldbookSince(since);
     const seed=['threads','moments'].includes(name)&&!await Storage.kvGet(this.SOCIAL_SEED);
     const tx=Storage.db.transaction(name,'readonly'),store=tx.objectStore(name);
     if(typeof store.openCursor==='function')return new Promise((resolve,reject)=>{const picked=[],request=store.openCursor();request.onerror=()=>reject(request.error);request.onsuccess=()=>{const cursor=request.result;if(!cursor){resolve(picked);return;}const row=cursor.value;if(row&&(seed||this._time(row)>since))picked.push(row);cursor.continue();};});
@@ -158,6 +175,13 @@ const SCSync = {
     const cursor = Number(await Storage.kvGet(this.KV.CURSOR)) || 0;
     if (!cursor) return 0; // 首次同步：全量
     return Math.max(0, cursor - this.SAFETY_MS);
+  },
+
+  // An import can advance the shared cursor past unsent edits on this device.
+  async _worldbookSince(since) {
+    if (!since) return 0;
+    const lastExport = Number(await Storage.kvGet(this.KV.LAST_EXPORT)) || 0;
+    return Math.min(since, Math.max(0, lastExport - this.SAFETY_MS));
   },
 
   // ===== 导出 =====
@@ -237,6 +261,11 @@ const SCSync = {
   },
 
   // ===== 导入 =====
+  // For characters, forwarding time only determines when to export, never which edit wins.
+  _revision(name, row) {
+    return name === 'characters' ? Number(row.updatedAt) || this._time(row) : this._time(row);
+  },
+
   // 单表单事务批量合并，避免 3 万多条逐条开事务导致卡死
   async _mergeStore(name, rows, now) {
     if (!Array.isArray(rows) || !rows.length) return { added: 0, updated: 0 };
@@ -247,15 +276,16 @@ const SCSync = {
     let added = 0;
     let updated = 0;
     for (const row of rows) {
-      if (!row || typeof row.id !== 'string' || !row.id || Number(deletions.get(row.id)||0)>=this._time(row)&&deletions.has(row.id)) continue;
+      if (!row || typeof row.id !== 'string' || !row.id) continue;
+      const revision = this._revision(name, row);
+      if (deletions.has(row.id) && Number(deletions.get(row.id)) >= revision) continue;
       const cur = local.get(row.id);
-      if (!cur) {
-        puts.push({ ...row, _syncAt: now });
-        added++;
-      } else if (this._time(row) > this._time(cur)) {
-        puts.push({ ...row, _syncAt: now });
-        updated++;
-      }
+      if (cur && revision <= this._revision(name, cur)) continue;
+      const incoming = { ...row, _syncAt: now };
+      if (name === 'characters') incoming.updatedAt = revision;
+      puts.push(incoming);
+      if (cur) updated++;
+      else added++;
     }
     if (!puts.length) return { added: 0, updated: 0 };
     await new Promise((resolve, reject) => {
@@ -298,7 +328,7 @@ const SCSync = {
     for (const t of incoming) {
       if (!t || !this.STORES.includes(t.store) || typeof t.id !== 'string') continue;
       const row = await Storage.dbGet(t.store, t.id);
-      if (row && this._time(row) <= Number(t.deletedAt)) {
+      if (row && this._revision(t.store, row) <= Number(t.deletedAt)) {
         await Storage.dbDelete(t.store, t.id, { tombstone: false });
         result.removed++;
       }
@@ -311,6 +341,10 @@ const SCSync = {
     // 过期由 _saveTombstones 内的 90 天窗口与总量上限统一收敛。
 
     result.settings=await this.applySettings(SCBackup.decode(pkg.settings),String(pkg.deviceId||'peer'));
+    if (typeof Worldbook !== 'undefined') {
+      if (typeof Chat !== 'undefined' && result.byStore.characters) Chat.invalidateCharacterCache?.();
+      if (State.currentPage === 'page-worldbook') await Worldbook.renderWorldbooks();
+    }
     if(typeof RosterPage!=='undefined'){for(const row of pkg.settings?.kv||[])if(row.key?.startsWith('sc_roster_v1_')&&row.value?.tasks)try{const doc=await Storage.kvGet(row.key);await SCRoster.syncReminders(doc);}catch(error){console.warn('导入日程提醒同步失败',error);}window.dispatchEvent(new CustomEvent('sc:roster-changed'));}
 
     // 游标推进到对端导出时刻，本端下次只传这之后的内容
@@ -369,7 +403,7 @@ const SCSync = {
     const storeLabel = {
       sessions: '会话', messages: '消息', characters: '角色', masks: '面具',
       notes: '笔记', threads: '论坛', moments: '朋友圈', themes: '主题',
-      album: '相册', tracks: '音乐', widgetResources: '组件', settings:'API、社交与勤务数据'
+      album: '相册', tracks: '音乐', widgetResources: '组件', settings:'API、世界书、社交与勤务数据'
     };
     const detail = Object.entries(st.counts)
       .map(([k, v]) => `${storeLabel[k] || k} ${v}`)
@@ -385,7 +419,7 @@ const SCSync = {
         </div>
         <div style="font-size:12px;line-height:1.8;color:var(--yd-text-secondary,#888);">
           ${st.firstTime ? '尚未同步过：首次导出会包含全部历史，体积较大，之后只传变化。' : ''}
-          聊天、媒体、论坛、朋友圈、勤务日程、最近驻地简报与API预设会同步。保留本机当前API；本机未配置时采用导入配置。包内包含API密钥，仅在自己的设备间传递；壁纸与同步锁不参与。
+          同步聊天、媒体、世界书、论坛、朋友圈、勤务日程、最近驻地简报与 API 预设。世界书分组和开关随条目同步，折叠状态仅保存在本机。保留本机当前API；本机未配置时采用导入配置。包内包含API密钥，仅在自己的设备间传递；壁纸与同步锁不参与。
         </div>
         <div class="sc-dialog-actions" style="display:flex;gap:8px;flex-wrap:wrap;">
           <button id="sc-sync-export" class="sc-primary">导出增量</button>
