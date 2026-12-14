@@ -92,18 +92,20 @@ const SCChat = {
       for(const block of [await Chat._buildMomentsContextAssistantForSession(actorSession,[actor]),await Chat._buildForumContextSystemForSession(actorSession)])if(block)messages.splice(1,0,{role:'system',content:block});
       const api=this.configFor(actor);const max=Chat._getApiMaxTokensForRequest();
       const data=await this.complete({baseUrl:api.baseUrl||'https://api.openai.com/v1',apiKey:api.apiKey,payload:{model:api.model||'gpt-3.5-turbo',messages,temperature:Chat._getApiTemperatureForRequest(),...(max?{max_tokens:max}:{})}},session,actor);
-      let content=Chat._normalizeApiContent(data.choices?.[0]?.message?.content);
-      if(!content.trim())throw new Error('模型返回空内容，尚未推进角色顺序');
+      const reply=ChatTools.read(data, round.userMessage);
+      const guarded=ChatTools.protect(reply.content);
+      let content=guarded.text;
+      if(!content.trim() && !reply.meta.scTools)throw new Error('模型返回空内容，尚未推进角色顺序');
       const actions=await SystemActions.parseAndExecute(content,{source:'chat',sessionId:sid,characterId:actor.id,characterName:actor.name,characterAvatar:actor.avatar||''});
       content=actions.cleanText;
       content=content.replace(/^\[(消息|对白|动作|语音|图片|表情包|转账|红包|收取转账|收取红包)(?:\|[^\]]*)?\]/gm,(_,tag)=>`[${tag}|${actor.name}]`);
-      const message={id:`sc_${round.id}_${round.next}`,sessionId:sid,role:'assistant',content,createdAt:Date.now(),mode:session.mode||0,characterId:actor.id,characterName:actor.name,scRoundId:round.id,scActorIndex:round.next};
+      const message={id:`sc_${round.id}_${round.next}`,sessionId:sid,role:'assistant',content:guarded.restore(content),...reply.meta,createdAt:Date.now(),mode:session.mode||0,characterId:actor.id,characterName:actor.name,scRoundId:round.id,scActorIndex:round.next};
       const next={...round,next:round.next+1,done:round.next+1>=round.actorIds.length};
       if(next.done){next.history=[];next.userContentParts=null;next.userMessage='';}
       // Response and progress commit together: retries cannot duplicate a completed actor.
       await new Promise((resolve,reject)=>{
         const tx=Storage.db.transaction(['messages','kv','sessions'],'readwrite');tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);tx.onerror=()=>{};
-        if(content.trim())tx.objectStore('messages').put(message);
+        if(content.trim() || message.scTools)tx.objectStore('messages').put(message);
         tx.objectStore('kv').put({key:'sc_round_'+sid,value:next});
         tx.objectStore('sessions').put({...session,updatedAt:Date.now()});
       });
@@ -135,7 +137,9 @@ const SCChat = {
       this.requests.set(session.id,rows.slice(-8));
       return Chat._postChatCompletionsAndParse(params);
     };
-    let result=await request();let raw=Chat._normalizeApiContent(result.choices?.[0]?.message?.content);
+    let result=await request();
+    const first=ChatTools.read(result).content;
+    const raw=ChatTools.protect(first).text;
     const command=/^\[系统(?:\|([^\]]+))?\]查岗(?:\|([^\n]*))?\s*$/m;
     const match=raw.match(command);
     if(!match)return result;
@@ -145,9 +149,17 @@ const SCChat = {
       requester=chars.find(c=>c && c.name===(match[1]||match[2]||'').trim()) || (chars.length===1?chars[0]:null);
     }
     const evidence=await this.inspect(session.id,requester);
-    messages.push({role:'assistant',content:raw},{role:'user',content:`【查岗结果：程序提供】\n${evidence}\n本轮不再申请查岗，请继续回复。`});
-    result=await request();raw=Chat._normalizeApiContent(result.choices?.[0]?.message?.content);
-    result.choices[0].message.content=raw.replace(/^\[系统(?:\|[^\]]+)?\]查岗[^\n]*$/gm,'');
+    messages.push({role:'assistant',content:first},{role:'user',content:`【查岗结果：程序提供】\n${evidence}\n本轮不再申请查岗，请继续回复。`});
+    result=await request();
+    const message=result.choices[0].message;
+    const clean=text=>{
+      const guarded=ChatTools.protect(text);
+      return guarded.restore(guarded.text.replace(/^\[系统(?:\|[^\]]+)?\]查岗[^\n]*$/gm,''));
+    };
+    if(typeof message.content==='string')message.content=clean(message.content);
+    else if(Array.isArray(message.content))for(const part of message.content){
+      if(part?.type==='text')part.text=clean(part.text);
+    }
     return result;
   },
   async inspect(sid,actor) {

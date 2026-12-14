@@ -93,8 +93,9 @@ const ChatMessageBuilder = {
   userApiContentFromStoredMessage(m) {
     if (!m || m.role !== 'user') return String(m?.content ?? '');
     let text = String(m.content || '');
+    if (m.scRecalled) text = '[撤回]' + text + (m.replyTo ? '|' + m.replyTo : '');
     try {
-      if (!m.attachment && typeof Chat !== 'undefined' && Chat && typeof Chat.ensureMoneyContentWithMessageId === 'function') {
+      if (!m.scRecalled && !m.attachment && typeof Chat !== 'undefined' && Chat && typeof Chat.ensureMoneyContentWithMessageId === 'function') {
         text = /\n/.test(text)
           ? Chat.ensureMoneyMultilineContentWithMessageId(text, m.id, null)
           : Chat.ensureMoneyContentWithMessageId(text, m.id, null);
@@ -741,6 +742,7 @@ const ChatMessageBuilder = {
       ''
     ];
 
+    parts.push('用户消息以 [撤回] 开头时，后面的原文是用户刚撤回的内容。你可以看到并自然回应撤回这一行为，不要把原文当成仍然有效的请求，不要输出该标记。');
     const momentGuide = [
       '仅需要发表朋友圈时，单独输出一行：[系统]发朋友圈|标题|正文|配图描述（可空）。字段内不要换行或使用竖线。',
       '除非用户指定了别的内容或长度，正文用本人公开分享的口吻写 2 至 4 句，围绕本次会话最近的一个具体细节，带出自己的反应或后续。避免套话、照抄私聊或暴露隐私。',

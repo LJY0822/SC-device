@@ -5947,3 +5947,102 @@
 .yd-forum-picker__panel .yd-toggle__input:checked + .yd-toggle__slider {
   background: #34c759 !important;
 }
+
+/* Scoped typography and terminal disclosures for chat and the configuration assistant. */
+.yd-message__plain--md h1 { font-size: 1.23em; }
+.yd-message__plain--md h2 { font-size: 1.16em; }
+.yd-message__plain--md h3 { font-size: 1.1em; }
+.yd-message__plain--md :is(h4,h5,h6) { font-size: 1em; }
+.sc-tool-group, .sc-tool-card {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--ui-ink);
+}
+.sc-tool-group { width: 100%; }
+.sc-tool-card {
+  margin: 7px 0;
+  border: 1px solid var(--ui-line);
+  border-radius: 8px;
+  background: var(--ui-card);
+  text-align: left;
+  font-family: inherit;
+  overflow: hidden;
+}
+.sc-tool-card > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  user-select: none;
+}
+.sc-tool-card > summary::-webkit-details-marker { display: none; }
+.sc-tool-card > summary svg { flex: none; color: var(--ui-muted); }
+.sc-tool-card > summary span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sc-tool-card > summary small { color: var(--ui-muted); white-space: nowrap; }
+.sc-tool-card > summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  margin: 0 3px 0 auto;
+}
+.sc-tool-card[open] > summary::after { transform: rotate(45deg); }
+.sc-tool-card > div { border-top: 1px solid var(--ui-line); padding: 6px; }
+.sc-tool-card [data-sc-copy] {
+  display: block;
+  margin-left: auto;
+  border: 0;
+  color: var(--ui-ink);
+  background: var(--ui-soft);
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+details.sc-tool-card pre, details.sc-tool-card pre code {
+  background: transparent;
+  color: inherit;
+  font: 12px/1.6 ui-monospace, Consolas, monospace;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+  margin: 0;
+  padding: 0;
+}
+details.sc-tool-card pre { padding: 6px; max-height: 48vh; overflow: auto; }
+.sc-recall { margin: 8px auto; text-align: center; color: var(--ui-muted); max-width: 100%; }
+.sc-recall > div:first-child { display: inline-flex; align-items: center; }
+.sc-recall button {
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  color: inherit;
+  padding: 8px 4px;
+  cursor: pointer;
+}
+.sc-recall button + button { color: var(--ui-ink); text-decoration: underline; text-underline-offset: 3px; }
+.sc-recall-body {
+  text-align: left;
+  border-radius: 8px;
+  background: var(--ui-soft);
+  color: var(--ui-ink);
+  padding: 9px 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.sc-recall-body img { display: block; max-width: 180px; margin: 5px auto; }
+html[data-sc-mode] #page-chat .sc-recall button { background: transparent !important; color: var(--ui-muted) !important; }
+html[data-sc-mode] #page-chat .sc-recall button + button { color: var(--ui-accent) !important; }
+html[data-sc-mode] #page-chat .sc-tool-card [data-sc-copy] { background: var(--ui-soft) !important; }

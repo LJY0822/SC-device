@@ -23,7 +23,8 @@ const CardAssistantPage = {
   _conversationOnly(messages) {
     return (Array.isArray(messages) ? messages : [])
       .filter((m) => m && ['user', 'assistant'].includes(m.role))
-      .map((m) => ({ role: m.role, content: String(m.content || '') }));
+      .map((m) => ({ role: m.role, content: String(m.content || ''),
+        ...(m.scTools ? {scTools:m.scTools} : {}), ...(m.scShowCode ? {scShowCode:true} : {}) }));
   },
 
   _trimConversationByUserTurns(messages, maxTurns) {
@@ -280,11 +281,11 @@ const CardAssistantPage = {
     return node;
   },
 
-  _renderMarkdownHtml(raw) {
+  _renderMarkdownHtml(raw, open = false) {
     const text = String(raw ?? '');
     if (typeof MarkdownPlain !== 'undefined' && typeof MarkdownPlain.renderAssistantPlainMarkdown === 'function') {
       try {
-        return String(MarkdownPlain.renderAssistantPlainMarkdown(text).html || '');
+        return String(MarkdownPlain.renderAssistantPlainMarkdown(text, open).html || '');
       } catch (e) {}
     }
     const esc = text
@@ -296,16 +297,17 @@ const CardAssistantPage = {
     return esc.replace(/\n/g, '<br>');
   },
 
-  _renderAssistantReplyHtml(raw) {
-    return this._renderMarkdownHtml('**配置助手：**\n' + String(raw || ''));
+  _renderAssistantReplyHtml(raw, meta = {}) {
+    const cards = meta.scTools ? MarkdownPlain.toolCards(meta).outerHTML : '';
+    return cards + this._renderMarkdownHtml('**配置助手：**\n\n' + String(raw || ''), !!meta.scShowCode);
   },
 
-  _appendAssistantBlock(raw) {
+  _appendAssistantBlock(raw, meta) {
     const scroll = this._getScrollEl();
     if (!scroll) return null;
     const node = document.createElement('div');
     node.className = 'yd-message__plain yd-message__plain--md';
-    node.innerHTML = this._renderAssistantReplyHtml(raw);
+    node.innerHTML = this._renderAssistantReplyHtml(raw, meta);
     scroll.appendChild(node);
     this._scrollToBottom();
     return node;
@@ -327,9 +329,9 @@ const CardAssistantPage = {
     node.textContent = text;
   },
 
-  _replaceAssistantNode(node, raw) {
+  _replaceAssistantNode(node, raw, meta) {
     if (!node) return;
-    node.innerHTML = this._renderAssistantReplyHtml(raw);
+    node.innerHTML = this._renderAssistantReplyHtml(raw, meta);
   },
 
   _generateOutputId() {
@@ -457,7 +459,7 @@ const CardAssistantPage = {
     history.forEach((m) => {
       if (m.role === 'user') this._appendMarkdownBlock('**用户：**\n' + m.content);
       else {
-        const node = this._appendAssistantBlock(m.content);
+        const node = this._appendAssistantBlock(m.content, m);
         this._appendSaveButtonAfterNode(node, this._stableOutputId(m.content, assistantId), m.content);
       }
     });
@@ -499,11 +501,13 @@ const CardAssistantPage = {
         { role: 'system', content: this._buildSystemPrompt(assistantId, this._currentAssistantList) },
         ...this._trimConversationByUserTurns(this._extractConversationFromApiMessages(), this._maxTurnsToLoad())
       ];
-      const data = await Chat.requestChatCompletions(this._apiMessages);
-      const respText = this._extractAssistantContent(data);
-      if (!respText) throw new Error('未得到有效回复');
-      this._apiMessages.push({ role: 'assistant', content: respText });
-      this._replaceAssistantNode(loadingNode, respText);
+      const data = await Chat.requestChatCompletions(this._apiMessages.map(({role,content})=>({role,content})));
+      const {content, meta} = typeof ChatTools !== 'undefined' ? ChatTools.read(data,text)
+        : {content:this._extractAssistantContent(data),meta:{}};
+      const respText = content.trim();
+      if (!respText && !meta.scTools) throw new Error('未得到有效回复');
+      this._apiMessages.push({ role: 'assistant', content: respText, ...meta });
+      this._replaceAssistantNode(loadingNode, respText, meta);
       this._appendSaveButtonAfterNode(loadingNode, this._stableOutputId(respText, assistantId), respText);
       try {
         await this._saveConversationForAssistant(assistantId, this._extractConversationFromApiMessages());

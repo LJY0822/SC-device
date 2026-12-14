@@ -635,6 +635,63 @@ const Chat = {
     await this._deleteMessagesByIds(ids);
   },
 
+  _canRecall(msg) {
+    return msg?.role === 'user' && msg.sessionId === this.currentSessionId &&
+      this._getCurrentSessionMode() === 0 && Number(msg.mode || 0) === 0 &&
+      !msg.scRecalled && !msg.scGameRecord && !msg._localOnly &&
+      !this._pendingFlushIds?.has(msg.id) && !!msg._pending && this._pendingUserQueue.includes(msg.id);
+  },
+
+  async _recallPending(msg) {
+    if (!this._canRecall(msg)) return;
+    const row = await Storage.dbGet('messages', msg.id);
+    if (!row || !this._canRecall(msg) || row.sessionId !== msg.sessionId) return;
+    // Keep the original text, attachment and queue position. Only API serialization adds the tag.
+    msg.scRecalled = true;
+    try {
+      await Storage.dbPut('messages', { ...row, scRecalled: true });
+    } catch (error) {
+      delete msg.scRecalled;
+      throw error;
+    }
+    if (this.currentSessionId !== msg.sessionId) return;
+    this._forceFullRenderNext = true;
+    await this.renderMessages();
+    this._scheduleChatListRefresh();
+  },
+
+  _renderRecalled(msg) {
+    const row = document.createElement('div');
+    row.className = 'sc-recall';
+    row.dataset.msgId = msg.id;
+    row.innerHTML = '<div><button type="button" aria-expanded="false">你撤回了一条消息</button>' +
+      '<button type="button">重新编辑</button></div><div class="sc-recall-body" hidden></div>';
+    const [toggle, edit] = row.querySelectorAll('button');
+    const body = row.lastElementChild;
+    const text = String(msg.content ?? '');
+    body.textContent = text;
+    if (/^data:image\//i.test(msg.imageDataUrl || '')) {
+      const img = document.createElement('img');
+      img.src = msg.imageDataUrl;
+      img.alt = '撤回的图片';
+      body.append(img);
+    }
+    toggle.onclick = () => {
+      body.hidden = !body.hidden;
+      toggle.setAttribute('aria-expanded', String(!body.hidden));
+    };
+    body.onclick = () => this._openMsgActionBar({anchorEl:body, msg, editSeedText:text});
+    edit.onclick = () => {
+      const input = document.getElementById('chat-input');
+      if (!input || this.currentSessionId !== msg.sessionId) return;
+      input.value = (input.value ? input.value + '\n' : '') + text;
+      input.dispatchEvent(new Event('input', { bubbles:true }));
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    };
+    return row;
+  },
+
   _openMsgActionBar({ anchorEl, msg, editSeedText = '' }) {
     try {
       if (!anchorEl || !msg) return;
@@ -651,6 +708,19 @@ const Chat = {
           <button type="button" class="yd-chat-msg-actions__btn" data-act="delete">删除</button>
         </div>
       `;
+      if (this._canRecall(msg)) {
+        const recall = document.createElement('button');
+        recall.type = 'button';
+        recall.className = 'yd-chat-msg-actions__btn';
+        recall.dataset.act = 'recall';
+        recall.textContent = '撤回';
+        recall.onclick = async () => {
+          this._closeMsgActionBar();
+          try { await this._recallPending(msg); }
+          catch { this._toast('撤回未保存，请重试'); }
+        };
+        overlay.firstElementChild.prepend(recall);
+      }
       document.body.appendChild(overlay);
       if(msg.scGameRecord)overlay.querySelector('[data-act="redo"]')?.remove();
 
@@ -5506,6 +5576,7 @@ const Chat = {
 
   /** 与 _flushPendingMessages 中每条 pending 用户消息的装饰规则一致（用于合成 API 多模态 parts） */
   _decoratePendingUserLineForApi(m, wrapUserLineForApi) {
+    if (m?.scRecalled) return '[撤回]' + String(m.content || '') + (m.replyTo ? '|' + m.replyTo : '');
     if(m?.attachment)return String(m.content || '');
     let base = String(m.content || '').trim();
     if (!base) return '';
@@ -5574,6 +5645,7 @@ const Chat = {
         ? pendingIdsToFlush.slice()
         : (Array.isArray(this._pendingUserQueue) ? this._pendingUserQueue.slice() : []);
       const pendingSet = new Set(pendingIds);
+      this._pendingFlushIds = pendingSet;
       const pendingMsgs = this.messages.filter(m => m && m.role === 'user' && pendingSet.has(m.id));
 
       if (!pendingMsgs.length) {
@@ -5633,6 +5705,7 @@ const Chat = {
         try {
           if (!this._flushingPending) return;
           this._flushingPending = false;
+          this._pendingFlushIds = null;
           this._updateSendButtonState();
           if (flushSid) this._clearTypingIfMatches(flushSid);
         } catch (e) {}
@@ -5719,6 +5792,7 @@ const Chat = {
         clearTimeout(flushSafetyTimer);
       } catch (e) {}
       this._flushingPending = false;
+      this._pendingFlushIds = null;
       this._updateSendButtonState();
       // AI 响应结束：恢复为“在线”
       if (flushSid) this._clearTypingIfMatches(flushSid);
@@ -9061,7 +9135,7 @@ const Chat = {
       const nextBody = body.replace(anyMoodTokenRe, '').replace(/\s{2,}/g, ' ').trim();
       if (!nextBody) return '';
       return `${head}${nextBody}`;
-    }).filter((x) => String(x || '').trim());
+    });
     return cleaned.join('\n').trim();
   },
 
@@ -9084,7 +9158,7 @@ const Chat = {
       plainEl.className = 'yd-message__plain yd-message__plain--md';
       plainEl.style.whiteSpace = 'normal';
       try {
-        const { html } = MarkdownPlain.renderAssistantPlainMarkdown(s);
+        const { html } = MarkdownPlain.renderAssistantPlainMarkdown(s, plainEl.dataset.showCode === '1');
         plainEl.innerHTML = html || '';
       } catch (e) {
         plainEl.className = 'yd-message__plain';
@@ -9485,11 +9559,20 @@ const Chat = {
     const startIdx = canIncremental ? prevCount : 0;
     const msgsToRender = this.messages.slice(startIdx);
     msgsToRender.forEach((msg, localIdx) => {
+      if (msg?.role === 'user' && msg.scRecalled) {
+        appendTo(this._renderRecalled(msg));
+        lastSpeakerKey = null;
+        return;
+      }
       if(msg?.scGameRecord && typeof SCRecreation !== 'undefined'){
         appendTo(SCRecreation.renderResultMessage(msg));return;
       }
       if(msg?.role==='user' && msg.attachment && typeof SCUploads!=='undefined'){
         appendTo(SCUploads.render(msg));return;
+      }
+      if (msg?.role === 'assistant' && Array.isArray(msg.scTools) && msg.scTools.length) {
+        appendTo(MarkdownPlain.toolCards(msg));
+        if (!msg.content) return;
       }
       const rawContentForDebug = String(msg?.content || '');
       const hasTogetherMarker = rawContentForDebug.includes('[分享]音乐|一起听|邀请|');
@@ -9567,7 +9650,8 @@ const Chat = {
       // 2) 识别“直接输出的 HTML 片段”（不执行 ```html 围栏代码块）
       // 3) 对纯文本段解析系统级消息类型（[消息]、[图片]、[转账]等）
       // 4) 对“未被系统类型匹配”的普通正文（plain）再应用角色扩展正则
-      let displayText = String(msg.content || '');
+      const literals = !isUser && typeof ChatTools !== 'undefined' ? ChatTools.protect(msg.content) : null;
+      let displayText = literals ? literals.text : String(msg.content || '');
       if (isUser && msg && msg.replyTo) {
         const userBase = String(msg.content || '').trim();
         const userReplyTo = String(msg.replyTo || '').trim();
@@ -9912,6 +9996,11 @@ const Chat = {
 
         // 将每条解析后的消息映射为 segment（文本）
         localMessages.forEach(parsedMsg => {
+          if (literals) {
+            for (const field of ['content','replyTo','foreignText','translation']) {
+              if (typeof parsedMsg[field] === 'string') parsedMsg[field] = literals.restore(parsedMsg[field]);
+            }
+          }
           allSegments.push({
             type: 'text',
             content: parsedMsg.content,
@@ -10929,6 +11018,7 @@ const Chat = {
             // 非消息正文（plain）：不带头像，不带气泡。助手走 Markdown+消毒；用户仍 pre-wrap + 可选仿流式
             const plainEl = document.createElement('div');
             plainEl.dataset.msgId = String(msg.id || '');
+            if (msg.scShowCode) plainEl.dataset.showCode = '1';
             const rawPlain = String(segment.content || '');
             plainEl.addEventListener('click', (e) => {
               const target = e && e.target;
@@ -10952,7 +11042,7 @@ const Chat = {
                 msg,
                 // 正则回显内容需要编辑“未参与正则转换的原始本体”
                 // 这里显式传入原始 content，避免用回显文本做局部替换。
-                editSeedText: segment?.isRegexTransformedText ? String(msg?.content || '') : ''
+                editSeedText: segment?.isRegexTransformedText || plainEl.querySelector('.sc-tool-card') ? String(msg?.content || '') : ''
               });
             });
             appendTo(plainEl);
@@ -10962,7 +11052,9 @@ const Chat = {
             const mid = String(msg?.id || '');
             // 顺序保护：只有“整条消息是单一 plain 段”才允许逐字流式。
             // 若同一条消息混有 [对白]/[消息] 等协议段，逐字流式会导致协议段先出现、正文后补流的错序观感。
-            const allowStream = !!(mid && this._plainStreamPendingMsgIds.has(mid) && isSinglePlainSegmentMessage);
+            // A partial code fence would expose a new, incomplete copy target on every frame.
+            const allowStream = !!(mid && this._plainStreamPendingMsgIds.has(mid) && isSinglePlainSegmentMessage &&
+              !(typeof MarkdownPlain !== 'undefined' && MarkdownPlain.hasCodeBlock(rawPlain)));
 
             const useMd =
               !isUser &&
@@ -11045,8 +11137,11 @@ const Chat = {
                 <div class="yd-message__text">${this.escapeHtml(this._formatMessageLineBreaksForDisplay(String(segment.content || '')))}</div>
               `;
             } else {
-              // 普通文本消息
-              contentHtml = `<div class="yd-message__text">${this.escapeHtml(this._formatMessageLineBreaksForDisplay(String(segment.content || '')))}</div>`;
+              // Plain protocol bubbles normally remain compact. Render inline Markdown where present.
+              if (!isUser && /^(?:#{1,6} |[`~]{3})|\x60[^\x60]+\x60/.test(segment.content)) {
+                contentHtml = '<div class="yd-message__text yd-message__plain--md">' +
+                  MarkdownPlain.renderAssistantPlainMarkdown(segment.content, !!msg.scShowCode).html + '</div>';
+              } else contentHtml = `<div class="yd-message__text">${this.escapeHtml(this._formatMessageLineBreaksForDisplay(String(segment.content || '')))}</div>`;
             }
             
             const metaPlacement = this._buildMessageMetaPlacement(msg, isUser, startIdx + localIdx);
@@ -11187,7 +11282,7 @@ const Chat = {
                   this._attachBilingualBubbleClick(biEl, msg, msgEl);
                 } else if (segment.messageType !== 'voice_text') {
                   contentEl.addEventListener('click', (e) => {
-                    if (e?.target && e.target.closest && e.target.closest('button')) return;
+                    if (e.target.closest?.('button,details,a')) return;
                     Chat._openMsgActionBar({ anchorEl: contentEl, msg });
                   });
                 }
@@ -11962,8 +12057,10 @@ const Chat = {
   _messageLooksOfflineByContent(m) {
     if (!m) return false;
     if (m._offlineOpeningGreeting || m._offlineOpeningError || m._offlineOpeningPending) return true;
-    const text = String(m.content || '');
-    if (!text.trim()) return false;
+    const raw = String(m.content || '');
+    if (!raw.trim()) return false;
+    const text = m.role === 'assistant' && /[`~]{3}/.test(raw) && typeof ChatTools !== 'undefined'
+      ? ChatTools.protect(raw).text : raw;
     const lines = text.split('\n');
     for (const raw of lines) {
       const line = String(raw || '').trim();
@@ -12595,7 +12692,8 @@ const Chat = {
       all = [];
     }
     const skipPending = pendingSet instanceof Set ? pendingSet : new Set();
-    const allMsgs = Array.isArray(all) ? all : [];
+    const allMsgs = (Array.isArray(all) ? all : []).map(m =>
+      m?.role === 'user' && m.scRecalled ? { ...m, content: this._decoratePendingUserLineForApi(m, false), scRecalled: false } : m);
     const rounds = typeof resolveStoredChatRoundsNum === 'function'
       ? resolveStoredChatRoundsNum()
       : Math.max(
@@ -12825,6 +12923,7 @@ const Chat = {
     const decoder = new TextDecoder();
     let buffer = '';
     let content = '';
+    const stream = typeof ChatTools !== 'undefined' ? ChatTools.stream() : null;
     let role = 'assistant';
     let finishReason = null;
     let id = null;
@@ -12832,8 +12931,8 @@ const Chat = {
 
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+      if (done && !buffer) break;
+      buffer += done ? decoder.decode() + '\n' : decoder.decode(value, { stream:true });
       const parts = buffer.split('\n');
       buffer = parts.pop() || '';
       for (let line of parts) {
@@ -12855,9 +12954,10 @@ const Chat = {
         if (chunk.model) modelId = chunk.model;
         const choice = chunk.choices && chunk.choices[0];
         if (!choice) continue;
-        const delta = choice.delta || {};
+        const delta = choice.delta || choice.message || {};
         if (delta.role) role = delta.role;
-        if (delta.content) content += delta.content;
+        if (stream) stream.add(delta);
+        else if (delta.content) content += delta.content;
         if (choice.finish_reason) finishReason = choice.finish_reason;
       }
     }
@@ -12867,7 +12967,7 @@ const Chat = {
       ...(modelId ? { model: modelId } : {}),
       choices: [{
         index: 0,
-        message: { role, content },
+        message: { role, ...(stream ? stream.finish() : {content}) },
         finish_reason: finishReason || 'stop'
       }]
     };
@@ -13274,9 +13374,9 @@ const Chat = {
       }
 
       if (data.choices && data.choices[0]) {
-        const rawContent = this._normalizeApiContent(
-          data.choices[0].message && data.choices[0].message.content
-        );
+        const reply = ChatTools.read(data, userMessage);
+        const guarded = ChatTools.protect(reply.content);
+        const rawContent = guarded.text;
         const one = participants.length === 1 ? participants[0] : null;
 
         // 先解析并执行系统动作（[系统]...），并剔除这些行避免进入聊天正文
@@ -13343,6 +13443,7 @@ const Chat = {
           voiceCallMode,
           normalizeVoiceCallReplyForMode
         });
+        if (!chunks.length && reply.meta.scTools) chunks.push({type:'text',text:'',delayMs:0});
         if (!chunks.length) {
           try {
             const previewChunks = await this._collectProactivePreviewFallbackChunks(targetSessionId, {
@@ -13389,12 +13490,13 @@ const Chat = {
             if (ms > 0) await this._sleep(ms);
           }
           const now = Date.now();
-          const chunkText = String(c.text || '');
+          const chunkText = guarded.restore(String(c.text || ''));
           const aiMsg = {
             id: State.generateId(),
             sessionId: targetSessionId,
             role: 'assistant',
             content: chunkText,
+            ...(i === 0 ? reply.meta : reply.meta.scShowCode ? {scShowCode:true} : {}),
             createdAt: now,
             mode: requestMode,
             characterId: one ? one.id : null,
@@ -13469,7 +13571,7 @@ const Chat = {
 
           const notViewing = (State.currentPage !== 'page-chat') || (String(Chat.currentSessionId || '') !== targetSessionId);
           if (notViewing && sessionTitleAtStart) {
-            this._enqueueChatIncomingNotification(sessionTitleAtStart, String(c.text || '').trim());
+            this._enqueueChatIncomingNotification(sessionTitleAtStart, chunkText || '工具记录');
           }
         }
 
@@ -14219,7 +14321,7 @@ h1{font-size:16px;margin:0 0 12px;font-weight:800;}
       // 先拆成多段再逐个判定，这样每个协议块都能单独成为一个 chunk，从而享受延时。
       protocolTokenRe.lastIndex = 0;
       const tokenCount = (trimmedLine.match(protocolTokenRe) || []).length;
-      const segments = tokenCount > 1 ? splitProtocolInLine(trimmedLine) : [trimmedLine];
+      const segments = tokenCount > 1 ? splitProtocolInLine(trimmedLine) : [line];
 
       segments.forEach(segment => {
         const seg = String(segment || '').trim();
