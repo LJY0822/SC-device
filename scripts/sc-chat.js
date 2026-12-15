@@ -68,6 +68,25 @@ const SCChat = {
     const cfg=preset?.data||preset;
     return {apiKey:cfg?.apiKey||Storage.get(CONFIG.STORAGE_KEYS.API_KEY),baseUrl:cfg?.baseUrl||Storage.get(CONFIG.STORAGE_KEYS.BASE_URL),model:cfg?.model||cfg?.apiModel||Storage.get(CONFIG.STORAGE_KEYS.API_MODEL)};
   },
+  async actorContext(round,session,actor,previous,plan) {
+      const history=[...SCContext.history(round.history,plan),...(round.userMessage?[{role:'user',content:round.userMessage,_scRoundInput:true}]:[]),...previous.map(m=>({role:'assistant',content:`${m.characterName}：${m.content}`}))];
+      const mask=await Chat._getEffectiveMaskForSession(session);
+      const messages=ChatMessageBuilder.buildChatMessages({mark:SCContext.mark,mode:'single',characters:[actor],history,userInput:'',userContentParts:null,conversationMode:round.mode,mask,stickers:await Chat._getAlbumStickers(),globalWorldBook:await Storage.worldbookGlobalGet(),suggestedReplyEnabled:Chat._isSuggestedReplyEnabledGlobal()});
+      if(round.userContentParts && (round.explicitVision || ChatMessageBuilder.isAutoVisionEnabled())){
+        const idx=messages.findLastIndex(m=>m.role==='user');if(idx>=0)messages[idx].content=round.userContentParts;
+      }
+      messages.splice(1,0,{role:'system',content:`${this.rules.actor}\n当前角色：${actor.name}\n群成员：${(session.participantCharacterNames||[]).join('、')}\n${this.rules.money}`});
+      const summary=Chat._buildSessionMemorySummarySystemForApi(session);if(summary)messages.splice(1,0,SCContext.system('summary',summary));
+      messages.splice(1,0,SCContext.system('proactive',await this.proactivePrompt(session,actor.id)));
+      if(round.pat)messages.splice(1,0,{role:'system',content:'用户刚刚拍了拍你。请按当前角色人设和近期对话，自然地主动开启一个话题。立即在本轮聊天中发言，无需定时，也不要只描述被拍的动作。'});
+      const actorSession={...session,participantCharacterIds:[actor.id],participantCharacterNames:[actor.name]};
+      if(typeof CalendarPage!=='undefined'){
+        for(const [i,block] of [await CalendarPage.buildCycleStyleSystemForApi?.(),await CalendarPage.buildCalendarTimelineForParticipantsApi?.([actor.id])].entries())if(block)messages.splice(1,0,SCContext.system(['cycle','calendar'][i],block));
+      }
+      for(const [i,block] of [await Chat._buildMomentsContextAssistantForSession(actorSession,[actor]),await Chat._buildForumContextSystemForSession(actorSession)].entries())if(block)messages.splice(1,0,SCContext.system(['moments','forum'][i],block));
+      const api=this.configFor(actor);const max=Chat._getApiMaxTokensForRequest();
+      return {messages,api,max};
+  },
   async runRound(round) {
     const sid=round.sessionId;
     for(;round.next<round.actorIds.length;) {
@@ -77,23 +96,9 @@ const SCChat = {
       const actor=await Storage.dbGet('characters',round.actorIds[round.next]);if(!actor)throw new Error('群成员角色已删除，请取消本轮并修改成员');
       Chat._setTypingStatus(true,sid);Chat._updateTypingDisplay();
       const previous=(await Storage.dbGetAll('messages')).filter(m=>m.scRoundId===round.id).sort((a,b)=>a.scActorIndex-b.scActorIndex);
-      const history=[...round.history,{role:'user',content:round.userMessage},...previous.map(m=>({role:'assistant',content:`${m.characterName}：${m.content}`}))];
-      const mask=await Chat._getEffectiveMaskForSession(session);
-      const messages=ChatMessageBuilder.buildChatMessages({mode:'single',characters:[actor],history,userInput:'',userContentParts:null,conversationMode:round.mode,mask,stickers:await Chat._getAlbumStickers(),globalWorldBook:await Storage.worldbookGlobalGet(),suggestedReplyEnabled:Chat._isSuggestedReplyEnabledGlobal()});
-      if(round.userContentParts && (round.explicitVision || ChatMessageBuilder.isAutoVisionEnabled())){
-        const idx=messages.findLastIndex(m=>m.role==='user');if(idx>=0)messages[idx].content=round.userContentParts;
-      }
-      messages.splice(1,0,{role:'system',content:`${this.rules.actor}\n当前角色：${actor.name}\n群成员：${(session.participantCharacterNames||[]).join('、')}\n${this.rules.money}`});
-      const summary=Chat._buildSessionMemorySummarySystemForApi(session);if(summary)messages.splice(1,0,{role:'system',content:summary});
-      messages.splice(1,0,{role:'system',content:await this.proactivePrompt(session,actor.id)});
-      if(round.pat)messages.splice(1,0,{role:'system',content:'用户刚刚拍了拍你。请按当前角色人设和近期对话，自然地主动开启一个话题。立即在本轮聊天中发言，无需定时，也不要只描述被拍的动作。'});
-      const actorSession={...session,participantCharacterIds:[actor.id],participantCharacterNames:[actor.name]};
-      if(typeof CalendarPage!=='undefined'){
-        for(const block of [await CalendarPage.buildCycleStyleSystemForApi?.(),await CalendarPage.buildCalendarTimelineForParticipantsApi?.([actor.id])])if(block)messages.splice(1,0,{role:'system',content:block});
-      }
-      for(const block of [await Chat._buildMomentsContextAssistantForSession(actorSession,[actor]),await Chat._buildForumContextSystemForSession(actorSession)])if(block)messages.splice(1,0,{role:'system',content:block});
-      const api=this.configFor(actor);const max=Chat._getApiMaxTokensForRequest();
-      const data=await this.complete({baseUrl:api.baseUrl||'https://api.openai.com/v1',apiKey:api.apiKey,payload:{model:api.model||'gpt-3.5-turbo',messages,temperature:Chat._getApiTemperatureForRequest(),...(max?{max_tokens:max}:{})}},session,actor);
+      const plan=SCContext.load(sid);
+      const {messages,api,max}=await this.actorContext(round,session,actor,previous,plan);
+      const data=await this.complete({baseUrl:api.baseUrl||'https://api.openai.com/v1',apiKey:api.apiKey,payload:{model:api.model||'gpt-3.5-turbo',messages,temperature:Chat._getApiTemperatureForRequest(),...(max?{max_tokens:max}:{})}},session,actor,plan);
       const reply=ChatTools.read(data, round.userMessage);
       const guarded=ChatTools.protect(reply.content);
       let content=guarded.text;
@@ -129,17 +134,18 @@ const SCChat = {
     const plans=(await ProactiveScheduler.getLocalPendingTasks()).filter(r=>r.sessionId===session.id&&(!actorId||r.characterId===actorId));
     return `【当前主动消息区】\n${enabled?'本会话开启主动消息，可按原消息协议安排或取消未来计划。':'本会话关闭主动消息，不得安排新计划。'}\n默认延迟 ${cfg.proactiveMin}–${cfg.proactiveMax} 分钟；勿扰 ${cfg.dndStart}:00–${cfg.dndEnd}:00。\n当前计划：${JSON.stringify(plans.map(r=>({时间:new Date(r.dueAt).toLocaleString(),正文:r.body})))}`;
   },
-  async complete(params,session,actor=null) {
-    const messages=params.payload.messages;
-    if(typeof SCRoster!=='undefined')try{const context=await SCRoster.chatContext(session,actor?[actor.id]:null);if(context)messages.splice(1,0,{role:'system',content:context});}catch(error){console.warn('日程情境暂不可用，继续聊天',error);}
+  async prepare(messages,session,actor,plan) {
+    if(typeof SCRoster!=='undefined')try{const context=await SCRoster.chatContext(session,actor?[actor.id]:null);if(context)messages.splice(1,0,SCContext.system('roster',context));}catch(error){console.warn('日程情境暂不可用，继续聊天',error);}
     messages.splice(1,0,{role:'system',content:this.rules.money});
     if(session.scInspectionMode && session.scInspectionMode!=='off') messages.splice(1,0,{role:'system',content:this.rules.inspect+(!actor && (session.participantCharacterIds||[]).length>1?' 群聊申请须注明申请者：[系统|角色名]查岗。':'')});
-    const request=async()=>{
-      const rows=this.requests.get(session.id)||[];
-      rows.push({at:new Date().toISOString(),actor:actor?.name||'共享模式',model:params.payload.model,messages:structuredClone(messages)});
-      this.requests.set(session.id,rows.slice(-8));
-      return Chat._postChatCompletionsAndParse(params);
-    };
+    return SCContext.arrange(messages,plan);
+  },
+  async complete(params,session,actor=null,plan=SCContext.load(session.id)) {
+    const messages=await this.prepare(params.payload.messages,session,actor,plan);
+    params.payload.messages=messages;
+    const request=()=>Chat._postChatCompletionsAndParse({
+      ...params, onResponse:(body,status)=>SCContext.record(session.id,actor,body,status,plan)
+    });
     let result=await request();
     const first=ChatTools.read(result).content;
     const raw=ChatTools.protect(first).text;
