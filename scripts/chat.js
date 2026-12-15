@@ -450,6 +450,7 @@ const Chat = {
 
   _isBulkDeleteEligibleMessage(m) {
     if (!m || m.id == null) return false;
+    if (m._dynamicMemory === true) return false;
     if (m._sparkNotice) return true;
     if (m._moneyCollectNotice) return true;
     if (m.role === 'memory') return true;
@@ -692,6 +693,36 @@ const Chat = {
     return row;
   },
 
+  // RP20 and earlier could mark plain online turns as offline. Never infer a correction.
+  _canRestoreMessageMode(msg) {
+    if (msg?.role !== 'user' || msg.sessionId !== this.currentSessionId ||
+        msg._localOnly || msg._moneyCollectNotice || msg.scGameRecord || msg._sparkNotice ||
+        this._pendingFlushIds?.has(msg.id)) return false;
+    const mode = this._getCurrentSessionMode();
+    return this._storedMsgModeRaw(msg) === mode &&
+      (msg.scModeCorrected || (mode === 1 && msg.scPendingSend == null));
+  },
+
+  async _restoreMessageMode(msg) {
+    if (!this._canRestoreMessageMode(msg)) return;
+    const mode = this._getCurrentSessionMode();
+    const label = mode === 1 ? '线上' : '线下';
+    if (!window.confirm('把这条旧消息移回' + label + '历史？原文和时间会保留，不会重新发送。')) return;
+    const row = await Storage.dbGet('messages', msg.id);
+    if (!this._canRestoreMessageMode(row) || row.content !== msg.content) {
+      this._toast('消息已变化，请重新打开会话');
+      return;
+    }
+    const next = { ...row, mode: 1 - mode, scPendingSend: false, scModeCorrected: true };
+    delete next._pending;
+    await Storage.dbPut('messages', next);
+    if (this.currentSessionId !== msg.sessionId) return;
+    this._forceFullRenderNext = true;
+    await this.loadMessages();
+    this._scheduleChatListRefresh();
+    this._toast('已移回' + label + '历史');
+  },
+
   _openMsgActionBar({ anchorEl, msg, editSeedText = '' }) {
     try {
       if (!anchorEl || !msg) return;
@@ -720,6 +751,19 @@ const Chat = {
           catch { this._toast('撤回未保存，请重试'); }
         };
         overlay.firstElementChild.prepend(recall);
+      }
+      if (this._canRestoreMessageMode(msg)) {
+        const move = document.createElement('button');
+        move.type = 'button';
+        move.className = 'yd-chat-msg-actions__btn';
+        move.dataset.act = 'move-mode';
+        move.textContent = this._getCurrentSessionMode() === 1 ? '移回线上' : '移回线下';
+        move.onclick = async () => {
+          this._closeMsgActionBar();
+          try { await this._restoreMessageMode(msg); }
+          catch { this._toast('移动失败，请重新查看会话'); }
+        };
+        overlay.firstElementChild.prepend(move);
       }
       document.body.appendChild(overlay);
       if(msg.scGameRecord)overlay.querySelector('[data-act="redo"]')?.remove();
@@ -1016,7 +1060,7 @@ const Chat = {
       if (memoryEl) {
         e.preventDefault();
         e.stopPropagation();
-        this._openMemoryDetailModal(memoryEl.textContent || '');
+        this._openMemoryDetailModal(memoryEl.dataset.historyText || memoryEl.textContent || '');
         return;
       }
 
@@ -2619,8 +2663,8 @@ const Chat = {
         : null
     };
 
-    // _pending 是“仅内存”的临时标记，不应持久化到 IndexedDB，
-    // 否则历史消息会长期携带 _pending 并被 historyForApi 过滤掉，导致请求体缺失 user 历史。
+    // _pending drives the current UI. Persist queue membership separately from legacy transient flags.
+    userMsg.scPendingSend = true;
     const userMsgForDb = { ...userMsg };
     delete userMsgForDb._pending;
     await Storage.dbAdd('messages', userMsgForDb);
@@ -5632,6 +5676,59 @@ const Chat = {
     return parts;
   },
 
+  // Only old builds lack a send marker. For those, inspect the complete timeline,
+  // never a filtered page whose last assistant reply could be in the other mode.
+  _pendingIdsForMode(full, mode) {
+    const ids = new Set();
+    let legacyTail = true;
+    for (let i = full.length - 1; i >= 0; i--) {
+      const m = full[i];
+      if (!m || m._localOnly || m.role === 'memory' || m._moneyCollectNotice) continue;
+      if (m.scGameRecord) {
+        if (m.scGamePending) ids.add(m.id);
+        continue;
+      }
+      const here = m.role === 'user' && this._normalizeMsgModeForApi(m) === mode;
+      if (here && (m.scPendingSend === true || (legacyTail && m.scPendingSend == null))) {
+        ids.add(m.id);
+      }
+      if (!here || m.scPendingSend != null) legacyTail = false;
+    }
+    return ids;
+  },
+
+  // Commit the entire batch before dispatch so a reload cannot replay a partial turn.
+  async _markBatchSent(batch, sid, mode) {
+    await new Promise((resolve, reject) => {
+      const tx = Storage.db.transaction('messages', 'readwrite');
+      const store = tx.objectStore('messages');
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error || Error('消息状态已变更，请重新查看待发送内容'));
+      for (const message of batch) {
+        const get = store.get(message.id);
+        get.onsuccess = () => {
+          const row = get.result;
+          if (!row || row.sessionId !== sid || row.role !== 'user' ||
+              row.scPendingSend === false || row.content !== message.content ||
+              (row.scGameRecord ? !row.scGamePending : this._normalizeMsgModeForApi(row) !== mode)) {
+            tx.abort();
+            return;
+          }
+          if (row.scGameRecord) row.scGamePending = false;
+          else row.scPendingSend = false;
+          delete row._pending;
+          row._syncAt = Date.now();
+          store.put(row);
+        };
+      }
+    });
+    for (const m of batch) {
+      if (m.scGameRecord) m.scGamePending = false;
+      else m.scPendingSend = false;
+      delete m._pending;
+    }
+  },
+
   async _flushPendingMessages(pendingIdsToFlush = null, callOpts = null) {
     if (this._flushingPending) return;
     this._flushingPending = true;
@@ -5644,21 +5741,21 @@ const Chat = {
       const pendingIds = Array.isArray(pendingIdsToFlush)
         ? pendingIdsToFlush.slice()
         : (Array.isArray(this._pendingUserQueue) ? this._pendingUserQueue.slice() : []);
-      const pendingSet = new Set(pendingIds);
+      const sid = this.currentSessionId;
+      const mode = this._getCurrentSessionMode();
+      const requested = new Set(pendingIds);
+      const pendingMsgs = this.messages.filter(m => m?.role === 'user' && m.sessionId === sid &&
+        requested.has(m.id) && m._pending && (m.scGameRecord ? m.scGamePending :
+          m.scPendingSend !== false && this._normalizeMsgModeForApi(m) === mode));
+      const pendingSet = new Set(pendingMsgs.map(m => m.id));
       this._pendingFlushIds = pendingSet;
-      const pendingMsgs = this.messages.filter(m => m && m.role === 'user' && pendingSet.has(m.id));
 
       if (!pendingMsgs.length) {
-        // 仅部分 flush 时，如果传入的 pending 已不在内存里，直接返回
-        if (Array.isArray(pendingIdsToFlush)) {
-          this._pendingUserQueue = (Array.isArray(this._pendingUserQueue) ? this._pendingUserQueue : [])
-            .filter(id => !pendingSet.has(id));
-        }
+        this._pendingUserQueue = this._pendingUserQueue.filter(id => !requested.has(id));
         return;
       }
-
-      const sess = this.currentSession || await Storage.dbGet('sessions', this.currentSessionId);
-      const flushMode = sess && sess.mode != null ? (Number(sess.mode) === 1 ? 1 : 0) : this._getCurrentSessionMode();
+      const sess = this.currentSession || await Storage.dbGet('sessions', sid);
+      const flushMode = mode;
       const wrapUserLineForApi = flushMode === 0;
 
       const combined = pendingMsgs
@@ -5719,37 +5816,32 @@ const Chat = {
       const proactiveFlushSessionId = String(this.currentSessionId || '');
       // 点击“真实发送”后应立即恢复按钮图标（不等待 API 返回）。
       // 先基于 pending 快照构造好 combined/historyForApi，再立刻清队列并刷新按钮状态。
-      // 游戏记录的待发送状态需要持久化，刷新后也不能提前进入 API 历史。
-      for (const message of pendingMsgs.filter(m => m.scGamePending)) {
-        const row = await Storage.dbGet('messages', message.id);
-        if (row) {
-          const next = {...row, scGamePending: false}; delete next._pending;
-          await Storage.dbPut('messages', next);
-        }
-        message.scGamePending = false;
-      }
-      const idsToClear = Array.from(pendingSet);
-        this.messages.forEach(m => {
-        if (m && pendingSet.has(m.id) && m._pending) delete m._pending;
-      });
-      this._pendingUserQueue = (Array.isArray(this._pendingUserQueue) ? this._pendingUserQueue : [])
-        .filter(id => !pendingSet.has(id));
-      this._updateSendButtonState();
+      if (sid !== this.currentSessionId || this._getCurrentSessionMode() !== mode) return;
       try {
+        await this._markBatchSent(pendingMsgs, sid, mode);
+      } catch (error) {
+        this._toast(error.message || '未能更新待发送状态，请重试');
+        if (sid === this.currentSessionId) await this.loadMessages();
+        return;
+      }
+      if (sid === this.currentSessionId && this._getCurrentSessionMode() === mode) {
+        this._pendingUserQueue = this._pendingUserQueue.filter(id => !pendingSet.has(id));
+        this._updateSendButtonState();
         this._syncFlushedUserMessagesInDom(pendingSet);
-      } catch (eSyncFlush) {}
+      }
 
       // 无论 AI 调用是否成功，都认为“真实发送”动作已完成；
       // 失败信息会在 callAI 内部以助手消息形式回显，用户可重新入队后再发送。
       const userContentParts = this._buildUserContentPartsForApiFlush(pendingMsgs, wrapUserLineForApi);
       await this.callAI(combined, historyForApi, {
         ...(callOpts && typeof callOpts === 'object' ? callOpts : {}),
+        scSessionId: sid, scSendMode: mode,
         ...(userContentParts ? { userContentParts,explicitVision:pendingMsgs.some(m=>m.attachment?.kind==='image') } : {})
       });
 
       if (sparkRelight || sparkFirstLight) {
         try {
-          const eligible = this._getSparkStreakSourceMessages().filter((m) => this._isSparkStreakEligibleMessage(m));
+          const eligible = this._sessionMessagesWithLiveRows().filter((m) => this._isSparkStreakEligibleMessage(m));
           const days = Math.max(1, this._computeStreakDaysFromMessageList(eligible));
           const kind = sparkRelight ? 'renew' : 'light';
           const text = this._getSparkNoticeText(kind, days);
@@ -5773,20 +5865,6 @@ const Chat = {
       if (typeof ProactiveScheduler !== 'undefined' && ProactiveScheduler.deferPendingOnUserActivity) {
         void ProactiveScheduler.deferPendingOnUserActivity(proactiveFlushSessionId);
       }
-
-      // DB 纠正放到后台做：避免大量消息时 UI “卡住”导致图标迟迟不变
-      (async () => {
-        for (const id of idsToClear) {
-          try {
-            const row = await Storage.dbGet('messages', id);
-            if (row && row._pending) {
-              const next = { ...row };
-              delete next._pending;
-              await Storage.dbPut('messages', next);
-            }
-          } catch (e) {}
-        }
-      })().catch(() => {});
     } finally {
       try {
         clearTimeout(flushSafetyTimer);
@@ -6955,7 +7033,7 @@ const Chat = {
       const packed = await this._buildDynamicPackedHistoryForApi({
         session,
         currentMode,
-        pendingSet: new Set()
+        pendingSet: new Set(this._pendingUserQueue)
       });
       this.messages = this._composeDisplayMessagesWithDynamicMemoryCards(
         this.messages,
@@ -7409,15 +7487,16 @@ const Chat = {
   // 先提供一个最小可用版本：只更新 mode + UI +（进入线下时的可选开场）。
   // 后续“记忆资料生成/边界/summary system”会在 persist-archive-and-boundary todo 里补全。
   async _persistModeArchive(requestedTargetMode, opts = {}) {
-    if (!this.currentSessionId) return;
-    const session = await Storage.dbGet('sessions', this.currentSessionId);
-    if (!session) return;
+    const sid = this.currentSessionId;
+    if (!sid) return;
+    const session = await Storage.dbGet('sessions', sid);
+    if (!session || sid !== this.currentSessionId) return;
 
     const sourceMode = (session && session.mode != null) ? (Number(session.mode) === 1 ? 1 : 0) : 0;
     const targetMode = (requestedTargetMode === 1 || requestedTargetMode === '1') ? 1 : 0;
     if (sourceMode === targetMode) return;
 
-    const allMessages = Array.isArray(this._sessionAllMessages) ? this._sessionAllMessages : [];
+    const allMessages = this._sessionMessagesWithLiveRows();
     const pendingSet = new Set(Array.isArray(this._pendingUserQueue) ? this._pendingUserQueue.map(x => String(x)) : []);
     const normalizeMsgMode = (m) => this._normalizeMsgModeForApi(m);
     const boundaryMsg = (() => {
@@ -7446,24 +7525,8 @@ const Chat = {
     }
     session.updatedAt = Date.now();
 
-    if (boundaryCreatedAt > 0) {
-      try {
-        await this._backfillSessionMessageModesUpToBoundary(
-          this.currentSessionId,
-          boundaryCreatedAt,
-          sourceMode,
-          boundaryMessageId
-        );
-      } catch (eBackfill) {}
-    }
-
-    if (targetMode === 1) {
-      try {
-        await this._repairMislabeledOfflineModesInSession(this.currentSessionId);
-      } catch (eRepairMode) {}
-    }
-
     await Storage.dbPut('sessions', session);
+    if (sid !== this.currentSessionId) return;
     this.currentSession = session;
     this._applyModeUI(session.mode);
     this._forceFullRenderNext = true;
@@ -7746,7 +7809,7 @@ const Chat = {
 
     const filtered = messages
       .filter(m => m && m.role && m.role !== 'memory')
-      .filter(m => !m._pending && !m._localOnly)
+      .filter(m => !m._pending && !m.scPendingSend && !m._localOnly)
       .sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0));
 
     if (!filtered.length) return `${label}\n- 无。`;
@@ -8928,7 +8991,7 @@ const Chat = {
       togetherRawIds: togetherRowsInRaw.map(x => String(x?.id || ''))
     });
 
-    // 模式段落显示：只展示当前 mode 的消息；线下视图边界前仅隐藏线上，历史线下气泡仍参与渲染/分页。
+    // 模式归属由每条消息决定，历史线下气泡仍参与渲染和分页。
     const session = this.currentSession || await Storage.dbGet('sessions', this.currentSessionId);
     try {
       this._sessionUserDisplayName = await this._resolveUserDisplayNameForApi(session);
@@ -8938,18 +9001,6 @@ const Chat = {
     const currentMode = session && session.mode != null
       ? (Number(session.mode) === 1 ? 1 : 0)
       : this._getCurrentSessionMode();
-
-    if (currentMode === 1) {
-      try {
-        const repaired = await this._repairMislabeledOfflineModesInSession(this.currentSessionId);
-        if (repaired) {
-          const allMessages2 = await Storage.dbGetAll('messages');
-          full = allMessages2
-            .filter(msg => msg.sessionId === this.currentSessionId)
-            .sort((a, b) => a.createdAt - b.createdAt);
-        }
-      } catch (eRepair) {}
-    }
 
     let filteredFull = full.filter((m) =>
       this._shouldShowMessageInCurrentMode(m, session, currentMode)
@@ -8990,7 +9041,10 @@ const Chat = {
 
     let total = filteredFull.length;
     const pageSize = Math.max(1, parseInt(this._pageSize, 10) || 30);
+    const queued = this._pendingIdsForMode(full, currentMode);
+    const firstQueued = filteredFull.findIndex(m => queued.has(m.id));
     let pageStart = Math.max(0, total - pageSize);
+    if (firstQueued >= 0) pageStart = Math.min(pageStart, firstQueued);
     this._sessionAllMessages = filteredFull;
     this._sessionPageStart = pageStart;
     this._hasMoreHistory = this._sessionPageStart > 0;
@@ -9012,42 +9066,17 @@ const Chat = {
       });
     }
     
-    // 兼容旧数据/历史遗留：如果 messages 表里曾经写入过 _pending，需要先清理，
-    // 否则 historyForApi 会把这些历史 user 消息过滤掉，造成请求体缺失 user 历史。
-    // 这里先全部去除 _pending，再仅对“末尾连续 user”重新打回 pending（作为待 flush 队列）。
-    for (const m of this._sessionAllMessages) {
-      if (!m || !m._pending || m.scGamePending) continue;
-      delete m._pending;
-      try {
-        const row = await Storage.dbGet('messages', m.id);
-        if (row && row._pending) {
-          const next = { ...row };
-          delete next._pending;
-          await Storage.dbPut('messages', next);
-        }
-      } catch (e) {}
+    this._pendingUserQueue = this.messages.filter(m => queued.has(m.id)).map(m => m.id);
+    for (const msg of this.messages) {
+      if (queued.has(msg.id)) msg._pending = true;
+      else delete msg._pending;
     }
-    
-    // 恢复待发送队列：末尾连续的用户消息（后无 AI 回复）视为未真实发送
-    const pendingIds = [];
-    for (let i = this.messages.length - 1; i >= 0; i--) {
-      if (this.messages[i]?.scGameRecord) continue;
-      if (this.messages[i] && (this.messages[i]._localOnly || this.messages[i].role === 'memory')) continue;
-      if (this.messages[i].role !== 'user') break;
-      pendingIds.unshift(this.messages[i].id);
-    }
-    for (const m of this.messages) if(m.scGamePending && !pendingIds.includes(m.id)) pendingIds.push(m.id);
-    pendingIds.sort((a,b) => this.messages.findIndex(m=>m.id===a) - this.messages.findIndex(m=>m.id===b));
-    this._pendingUserQueue = pendingIds;
-    this.messages.forEach(m => {
-      if (m && pendingIds.includes(m.id)) m._pending = true;
-    });
 
     try {
       const packed = await this._buildDynamicPackedHistoryForApi({
         session,
         currentMode,
-        pendingSet: new Set()
+        pendingSet: new Set(this._pendingUserQueue)
       });
       this.messages = this._composeDisplayMessagesWithDynamicMemoryCards(this.messages, packed, currentMode);
     } catch (e) {}
@@ -9380,7 +9409,7 @@ const Chat = {
   _getLatestSparkNoticeText(sessionId) {
     const sid = String(sessionId || this.currentSessionId || '').trim();
     if (!sid) return '';
-    const list = this._getSparkStreakSourceMessages();
+    const list = this._sessionMessagesWithLiveRows();
     for (let i = list.length - 1; i >= 0; i--) {
       const m = list[i];
       if (!m || !m._sparkNotice) continue;
@@ -9420,7 +9449,7 @@ const Chat = {
     return this._sparkCalendarDayKey(bestTs);
   },
 
-  _getSparkStreakSourceMessages() {
+  _sessionMessagesWithLiveRows() {
     const base = Array.isArray(this._sessionAllMessages) ? this._sessionAllMessages : [];
     const page = Array.isArray(this.messages) ? this.messages : [];
     if (!page.length) return base.slice();
@@ -9603,10 +9632,13 @@ const Chat = {
         el.dataset.msgId = String(msg.id || '');
         el.style.whiteSpace = 'pre-wrap';
         const memoryText = String(msg.content || '').trim() || '';
-        el.textContent = memoryText;
+        if (msg._dynamicMemory) el.dataset.historyText = memoryText;
+        el.textContent = msg._dynamicMemory
+          ? (Number(msg.mode) === 1 ? '线上' : '线下') + '聊天回顾 · 仅作背景，点击查看'
+          : memoryText;
         el.setAttribute('role', 'button');
         el.setAttribute('tabindex', '0');
-        el.title = '点击查看全部';
+        el.title = msg._dynamicMemory ? '仅供角色了解之前的剧情，不会作为新消息发送' : '点击查看全部';
         el.style.cursor = 'pointer';
         el.addEventListener('click', (e) => {
           e.preventDefault();
@@ -12045,8 +12077,7 @@ const Chat = {
   },
 
   _normalizeMsgModeForApi(m) {
-    const mm = m && m.mode != null ? (Number(m.mode) === 1 ? 1 : 0) : 0;
-    return mm === 1 ? 1 : 0;
+    return this._storedMsgModeRaw(m) ?? (this._messageLooksOfflineByContent(m) ? 1 : 0);
   },
 
   _storedMsgModeRaw(m) {
@@ -12070,180 +12101,13 @@ const Chat = {
     return false;
   },
 
-  /** 列表过滤：识别误标为线上的线下消息；无 mode 时按边界与当前视图推断 */
-  _msgModeForDisplayFilter(m, session, currentMode) {
-    const stored = this._storedMsgModeRaw(m);
-    if (stored != null) {
-      if (stored === 0 && this._messageLooksOfflineByContent(m)) return 1;
-      return stored;
-    }
-    if (this._messageLooksOfflineByContent(m)) return 1;
-    const cm = currentMode === 1 ? 1 : 0;
-    const boundaryTs = session && session.modeEntryBoundaryCreatedAt != null
-      ? Number(session.modeEntryBoundaryCreatedAt)
-      : 0;
-    const ts = Number(m.createdAt) || 0;
-    if (cm === 1 && boundaryTs > 0 && ts > boundaryTs) return 1;
-    if (cm === 1) return 0;
-    return 0;
-  },
-
-  /** 切换模式时：仅为刚结束的那一段补 mode，避免把更早的线下整段误标成线上 */
-  async _backfillSessionMessageModesUpToBoundary(sessionId, boundaryCreatedAt, sourceMode, boundaryMessageId) {
-    const sid = String(sessionId || '').trim();
-    const boundaryTs = Number(boundaryCreatedAt) || 0;
-    const leavingMode = sourceMode === 1 ? 1 : 0;
-    const tagMode = leavingMode === 1 ? 1 : 0;
-    if (!sid || boundaryTs <= 0) return;
-
-    let all = [];
-    try {
-      all = await Storage.dbGetAll('messages');
-    } catch (e) {
-      return;
-    }
-
-    const rows = (Array.isArray(all) ? all : [])
-      .filter((m) => m && String(m.sessionId || '') === sid)
-      .filter((m) => m.role === 'user' || m.role === 'assistant')
-      .filter((m) => !m._localOnly)
-      .sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0));
-
-    if (!rows.length) return;
-
-    let startIdx = -1;
-    const bid = boundaryMessageId != null ? String(boundaryMessageId) : '';
-    if (bid) startIdx = rows.findIndex((m) => String(m.id || '') === bid);
-    if (startIdx < 0) {
-      for (let i = rows.length - 1; i >= 0; i--) {
-        if ((Number(rows[i].createdAt) || 0) <= boundaryTs) {
-          startIdx = i;
-          break;
-        }
-      }
-    }
-    if (startIdx < 0) return;
-
-    for (let i = startIdx; i >= 0; i--) {
-      const m = rows[i];
-      const stored = this._storedMsgModeRaw(m);
-      if (leavingMode === 0) {
-        if (stored === 1) break;
-        if (this._messageLooksOfflineByContent(m)) break;
-        if (stored === 0) continue;
-        try {
-          await Storage.dbPut('messages', { ...m, mode: tagMode });
-        } catch (e2) {}
-        continue;
-      }
-      if (stored === 0) break;
-      if (stored === 1) continue;
-      try {
-        await Storage.dbPut('messages', { ...m, mode: tagMode });
-      } catch (e3) {}
-    }
-  },
-
-  _messageLooksOnlineByContent(m) {
-    if (!m) return false;
-    const text = String(m.content || '');
-    if (!text.trim()) return false;
-    const lines = text.split('\n');
-    for (const raw of lines) {
-      const line = String(raw || '').trim();
-      if (!line) continue;
-      if (/^\[(?:消息|分享|图片|表情包|语音|转账|红包|收取转账|收取红包|邀请|系统)(?:\|[^\]]+)?\]/i.test(line)) {
-        return true;
-      }
-      return false;
-    }
-    return false;
-  },
-
-  _shouldAbsorbIntoOfflineIsland(m) {
-    if (!m) return false;
-    if (this._messageLooksOnlineByContent(m)) return false;
-    const stored = this._storedMsgModeRaw(m);
-    if (stored === 1) return true;
-    if (this._messageLooksOfflineByContent(m)) return true;
-    if (stored === 0) return true;
-    return true;
-  },
-
-  /** 修复已误标 mode=0 的线下消息，避免 UI 只显示「线上片段」合并卡 */
-  async _repairMislabeledOfflineModesInSession(sessionId) {
-    const sid = String(sessionId || '').trim();
-    if (!sid) return false;
-    let all = [];
-    try {
-      all = await Storage.dbGetAll('messages');
-    } catch (e) {
-      return false;
-    }
-
-    const rows = (Array.isArray(all) ? all : [])
-      .filter((m) => m && String(m.sessionId || '') === sid)
-      .filter((m) => m.role === 'user' || m.role === 'assistant')
-      .filter((m) => !m._localOnly)
-      .sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0));
-
-    if (!rows.length) return false;
-
-    const ranges = [];
-    for (let i = 0; i < rows.length; i++) {
-      const stored = this._storedMsgModeRaw(rows[i]);
-      const anchor = stored === 1 || this._messageLooksOfflineByContent(rows[i]);
-      if (!anchor) continue;
-      let start = i;
-      let end = i;
-      while (start > 0 && this._shouldAbsorbIntoOfflineIsland(rows[start - 1])) start -= 1;
-      while (end < rows.length - 1 && this._shouldAbsorbIntoOfflineIsland(rows[end + 1])) end += 1;
-      ranges.push([start, end]);
-      i = end;
-    }
-
-    if (!ranges.length) {
-      let changed = false;
-      for (const m of rows) {
-        if (this._storedMsgModeRaw(m) !== 0) continue;
-        if (!this._messageLooksOfflineByContent(m)) continue;
-        try {
-          await Storage.dbPut('messages', { ...m, mode: 1 });
-          changed = true;
-        } catch (e2) {}
-      }
-      return changed;
-    }
-
-    ranges.sort((a, b) => a[0] - b[0]);
-    const merged = [];
-    ranges.forEach(([s, e]) => {
-      const last = merged[merged.length - 1];
-      if (!last || s > last[1] + 1) merged.push([s, e]);
-      else last[1] = Math.max(last[1], e);
-    });
-
-    let changed = false;
-    for (const [start, end] of merged) {
-      for (let i = start; i <= end; i++) {
-        const m = rows[i];
-        if (this._storedMsgModeRaw(m) === 1) continue;
-        if (this._messageLooksOnlineByContent(m)) continue;
-        try {
-          await Storage.dbPut('messages', { ...m, mode: 1 });
-          changed = true;
-        } catch (e3) {}
-      }
-    }
-    return changed;
-  },
-
-  /** 聊天列表渲染：当前会话 mode + 切换边界时间，决定是否展示该条消息 */
+  /** 聊天列表与模型历史使用同一种模式归属。 */
   _shouldShowMessageInCurrentMode(m, session, currentMode) {
     if (!m) return false;
     if (m.scGameRecord) return true;
     const cm = currentMode === 1 ? 1 : 0;
-    const msgMode = this._msgModeForDisplayFilter(m, session, currentMode);
+    // Never reclassify a stored message based on the text or its neighbours.
+    const msgMode = this._normalizeMsgModeForApi(m);
 
     if (m._sparkNotice) return msgMode === cm;
     if (m._moneyCollectNotice) return msgMode === cm;
@@ -12256,21 +12120,6 @@ const Chat = {
     }
 
     if (m.role === 'memory') return false;
-
-    const boundaryTs = session && session.modeEntryBoundaryCreatedAt != null
-      ? Number(session.modeEntryBoundaryCreatedAt)
-      : 0;
-    const ts = Number(m.createdAt) || 0;
-
-    // 仅在线下视图：边界前只隐藏线上消息，保留本会话全部历史线下气泡（再进线下仍可见上一轮）
-    if (cm === 1 && boundaryTs > 0 && ts > 0 && ts <= boundaryTs && msgMode === 0) {
-      return false;
-    }
-
-    // 线上视图：边界之后写入的助手消息，即使误标为线下 mode 也展示
-    if (cm === 0 && m.role === 'assistant' && msgMode === 1 && boundaryTs > 0 && ts > boundaryTs) {
-      return true;
-    }
 
     return msgMode === cm;
   },
@@ -12333,6 +12182,7 @@ const Chat = {
       rows.push('【实时历史片段】');
       rows.push('');
     }
+    const headerLength = rows.length;
     (Array.isArray(segMessages) ? segMessages : []).forEach((m) => {
       if (!m || (m.role !== 'user' && m.role !== 'assistant')) return;
       const isUser = m.role === 'user';
@@ -12351,7 +12201,7 @@ const Chat = {
         if (t) rows.push(`时间：${t}`);
       }
     });
-    if (rows.length <= 3) return null;
+    if (rows.length === headerLength) return null;
     return {
       role: 'assistant',
       content: rows.join('\n')
@@ -12579,7 +12429,7 @@ const Chat = {
     const maxMessages = Math.max(2, (Math.max(1, Number(rounds) || 1) * 2));
     let list = (Array.isArray(messages) ? messages : [])
       .filter((m) => m && String(m.sessionId || '') === sid)
-      .filter((m) => !m._localOnly && !m.scGamePending)
+      .filter((m) => !m._localOnly && !m.scGamePending && !m.scPendingSend)
       .filter((m) => !skipPending.has(String(m.id || '')))
       .filter((m) => m.role === 'user' || m.role === 'assistant')
       .sort((a, b) => Number(a.createdAt) - Number(b.createdAt));
@@ -12652,7 +12502,7 @@ const Chat = {
       const maxMessages = Math.max(2, (Math.max(1, Number(rounds) || 1) * 2));
       let list = (Array.isArray(allMessages) ? allMessages : [])
         .filter((m) => m && String(m.sessionId || '') === sid)
-        .filter((m) => !m._localOnly)
+        .filter((m) => !m._localOnly && !m.scGamePending && !m.scPendingSend)
         .filter((m) => !skipPending.has(String(m.id || '')))
         .filter((m) => m.role === 'user' || m.role === 'assistant')
         .filter((m) => this._normalizeMsgModeForApi(m) === 0) // 只要线上
@@ -13134,10 +12984,7 @@ const Chat = {
 
       // 读取目标会话的参与角色（用 targetSessionId，不用 this.currentSessionId）
       const session = await Storage.dbGet('sessions', targetSessionId);
-      this.currentSession = session || this.currentSession;
-      const requestMode = (session && session.mode != null)
-        ? (Number(session.mode) === 1 ? 1 : 0)
-        : 0;
+      const requestMode = Number(opts.scSendMode ?? session?.mode) === 1 ? 1 : 0;
       
       const participantIds = Array.isArray(session?.participantCharacterIds)
         ? session.participantCharacterIds.filter(Boolean)
@@ -13352,7 +13199,7 @@ const Chat = {
         };
         await Storage.dbAdd('messages', aiMsg);
         this._scheduleChatListRefresh();
-        const stillViewingTarget = String(this.currentSessionId || '') === targetSessionId;
+        const stillViewingTarget = String(this.currentSessionId || '') === targetSessionId && this._getCurrentSessionMode() === requestMode;
         await this._increaseSessionUnreadIfNeeded(targetSessionId, stillViewingTarget);
         if (stillViewingTarget) {
           this._plainStreamPendingMsgIds.add(String(aiMsg.id));
@@ -13528,7 +13375,7 @@ const Chat = {
             this._appendVoiceCallMessage('role', normalizeVoiceCallText(chunkText));
           }
 
-          const stillViewingTarget = String(this.currentSessionId || '') === targetSessionId;
+          const stillViewingTarget = String(this.currentSessionId || '') === targetSessionId && this._getCurrentSessionMode() === requestMode;
           await this._increaseSessionUnreadIfNeeded(targetSessionId, stillViewingTarget);
           if (stillViewingTarget) {
             if (requestMode === 1) {
@@ -13645,7 +13492,7 @@ const Chat = {
     const sid = String(sessionId || '').trim();
     return (Array.isArray(all) ? all : [])
       .filter((m) => m && String(m.sessionId || '') === sid)
-      .filter((m) => !m._pending && !m._localOnly && m.role !== 'memory')
+      .filter((m) => !m._pending && !m.scPendingSend && !m._localOnly && m.role !== 'memory')
       .sort((a, b) => Number(a.createdAt) - Number(b.createdAt));
   },
 
@@ -14438,7 +14285,7 @@ h1{font-size:16px;margin:0 0 12px;font-weight:800;}
 
   _computeStreakDays() {
     if (this._isSparkBroken()) return 0;
-    const eligible = this._getSparkStreakSourceMessages().filter((m) => this._isSparkStreakEligibleMessage(m));
+    const eligible = this._sessionMessagesWithLiveRows().filter((m) => this._isSparkStreakEligibleMessage(m));
     return this._computeStreakDaysFromMessageList(eligible);
   },
   

@@ -36,13 +36,13 @@ const SCChat = {
       if(previous && !previous.done) { Chat._toast('有未完成的群聊轮次，请到聊天设置继续或取消');return false; }
       if(opts.scPatCharacterId) {
         if(Number(s.mode)===1 || !(s.participantCharacterIds||[]).includes(opts.scPatCharacterId)) return false;
-        const round={id:State.generateId(),sessionId:sid,actorIds:[opts.scPatCharacterId],next:0,userMessage,history:history||[],pat:true,done:false};
+        const round={id:State.generateId(),sessionId:sid,mode:0,actorIds:[opts.scPatCharacterId],next:0,userMessage,history:history||[],pat:true,done:false};
         await Storage.kvSet(key,round);
         try {return await this.runRound(round);}
         finally {const saved=await Storage.kvGet(key);if(saved?.id===round.id&&!saved.done)await Storage.kvRemove(key);}
       }
       if(s.scGroupMode==='independent' && (s.participantCharacterIds||[]).length>1 && !opts.voiceCallRequest) {
-        const round={id:State.generateId(),sessionId:sid,actorIds:[...s.participantCharacterIds],next:0,userMessage,history:history||[],userContentParts:opts.userContentParts||null,explicitVision:opts.explicitVision===true,done:false};
+        const round={id:State.generateId(),sessionId:sid,mode:opts.scSendMode??s.mode??0,actorIds:[...s.participantCharacterIds],next:0,userMessage,history:history||[],userContentParts:opts.userContentParts||null,explicitVision:opts.explicitVision===true,done:false};
         await Storage.kvSet(key,round);return await this.runRound(round);
       }
       return await this.original.call(Chat,userMessage,history,{...opts,scInternal:true,scSessionId:sid});
@@ -72,12 +72,14 @@ const SCChat = {
     const sid=round.sessionId;
     for(;round.next<round.actorIds.length;) {
       const session=await Storage.dbGet('sessions',sid);if(!session)throw new Error('会话已删除');
+      // A late group reply belongs to the mode in which the round began.
+      round.mode=Number(round.mode??session.mode)===1?1:0;
       const actor=await Storage.dbGet('characters',round.actorIds[round.next]);if(!actor)throw new Error('群成员角色已删除，请取消本轮并修改成员');
       Chat._setTypingStatus(true,sid);Chat._updateTypingDisplay();
       const previous=(await Storage.dbGetAll('messages')).filter(m=>m.scRoundId===round.id).sort((a,b)=>a.scActorIndex-b.scActorIndex);
       const history=[...round.history,{role:'user',content:round.userMessage},...previous.map(m=>({role:'assistant',content:`${m.characterName}：${m.content}`}))];
       const mask=await Chat._getEffectiveMaskForSession(session);
-      const messages=ChatMessageBuilder.buildChatMessages({mode:'single',characters:[actor],history,userInput:'',userContentParts:null,conversationMode:session.mode||0,mask,stickers:await Chat._getAlbumStickers(),globalWorldBook:await Storage.worldbookGlobalGet(),suggestedReplyEnabled:Chat._isSuggestedReplyEnabledGlobal()});
+      const messages=ChatMessageBuilder.buildChatMessages({mode:'single',characters:[actor],history,userInput:'',userContentParts:null,conversationMode:round.mode,mask,stickers:await Chat._getAlbumStickers(),globalWorldBook:await Storage.worldbookGlobalGet(),suggestedReplyEnabled:Chat._isSuggestedReplyEnabledGlobal()});
       if(round.userContentParts && (round.explicitVision || ChatMessageBuilder.isAutoVisionEnabled())){
         const idx=messages.findLastIndex(m=>m.role==='user');if(idx>=0)messages[idx].content=round.userContentParts;
       }
@@ -99,7 +101,7 @@ const SCChat = {
       const actions=await SystemActions.parseAndExecute(content,{source:'chat',sessionId:sid,characterId:actor.id,characterName:actor.name,characterAvatar:actor.avatar||''});
       content=actions.cleanText;
       content=content.replace(/^\[(消息|对白|动作|语音|图片|表情包|转账|红包|收取转账|收取红包)(?:\|[^\]]*)?\]/gm,(_,tag)=>`[${tag}|${actor.name}]`);
-      const message={id:`sc_${round.id}_${round.next}`,sessionId:sid,role:'assistant',content:guarded.restore(content),...reply.meta,createdAt:Date.now(),mode:session.mode||0,characterId:actor.id,characterName:actor.name,scRoundId:round.id,scActorIndex:round.next};
+      const message={id:`sc_${round.id}_${round.next}`,sessionId:sid,role:'assistant',content:guarded.restore(content),...reply.meta,createdAt:Date.now(),mode:round.mode,characterId:actor.id,characterName:actor.name,scRoundId:round.id,scActorIndex:round.next};
       const next={...round,next:round.next+1,done:round.next+1>=round.actorIds.length};
       if(next.done){next.history=[];next.userContentParts=null;next.userMessage='';}
       // Response and progress commit together: retries cannot duplicate a completed actor.
@@ -107,7 +109,8 @@ const SCChat = {
         const tx=Storage.db.transaction(['messages','kv','sessions'],'readwrite');tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);tx.onerror=()=>{};
         if(content.trim() || message.scTools)tx.objectStore('messages').put(message);
         tx.objectStore('kv').put({key:'sc_round_'+sid,value:next});
-        tx.objectStore('sessions').put({...session,updatedAt:Date.now()});
+        const sessions=tx.objectStore('sessions'),latest=sessions.get(sid);
+        latest.onsuccess=()=>{if(latest.result)sessions.put({...latest.result,updatedAt:Date.now()});};
       });
       Object.assign(round,next);
       if(content.trim()) {
