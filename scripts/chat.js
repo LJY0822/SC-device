@@ -12203,6 +12203,7 @@ const Chat = {
     });
     if (rows.length === headerLength) return null;
     return {
+      _summaryPrefix: summary ? rows.slice(2, headerLength).join('\n') + '\n' : '',
       role: 'assistant',
       content: rows.join('\n')
     };
@@ -12847,7 +12848,7 @@ const Chat = {
     return this._mergeStreamChunksToCompletion(response);
   },
 
-  async _postChatCompletionsAndParse({ baseUrl, apiKey, payload, timeoutMs, signal } = {}) {
+  async _postChatCompletionsAndParse({ baseUrl, apiKey, payload, timeoutMs, signal, onResponse } = {}) {
     const reqTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : this._getApiChatTimeoutMs();
     const urlBase = String(baseUrl || '').trim().replace(/\/$/, '');
     const key = String(apiKey || '').trim();
@@ -12879,6 +12880,7 @@ const Chat = {
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, reqTimeoutMs);
     try {
       const response = await fetch(url, { ...init, signal: controller.signal });
+      onResponse?.(body, response.status);
       const contentType = response.headers?.get('content-type') || '';
       const streamed = /text\/event-stream/i.test(contentType) || (!/json/i.test(contentType) && useStream);
       const data = await this._parseChatCompletionsResponse(response, streamed);
@@ -12951,6 +12953,161 @@ const Chat = {
     return null;
   },
 
+  async buildSCContext(targetSessionId, userMessage, historyForApi, opts, plan) {
+      const voiceCallRequest = !!opts.voiceCallRequest;
+      const voiceCallMode = opts.voiceCallMode || this._voiceCallMode || 'voice';
+      // 读取目标会话的参与角色（用 targetSessionId，不用 this.currentSessionId）
+      const session = await Storage.dbGet('sessions', targetSessionId);
+      const requestMode = Number(opts.scSendMode ?? session?.mode) === 1 ? 1 : 0;
+      
+      const participantIds = Array.isArray(session?.participantCharacterIds)
+        ? session.participantCharacterIds.filter(Boolean)
+        : [];
+      const characterMap = await this.getCharacterMap(true);
+      const participants = participantIds.map((id) => characterMap.get(String(id))).filter(Boolean);
+
+      const mode = participants.length > 1 ? 'group' : 'single';
+      const mask = await this._getEffectiveMaskForSession(session);
+      const stickers = await this._getAlbumStickers();
+      let globalWorldBook = null;
+      try {
+        globalWorldBook = await Storage.worldbookGlobalGet();
+      } catch (e) {}
+      const messages = ChatMessageBuilder.buildChatMessages({
+        mark: SCContext.mark,
+        mode,
+        characters: participants,
+        history: SCContext.history(Array.isArray(historyForApi) ? historyForApi : this.messages, plan),
+        userInput: userMessage,
+        userContentParts: opts.userContentParts || null,
+        explicitVision: opts.explicitVision === true,
+        conversationMode: requestMode,
+        globalWorldBook,
+        mask,
+        stickers,
+        suggestedReplyEnabled: this._isSuggestedReplyEnabledGlobal(),
+        appendApiUserTimeLine: requestMode === 0
+      });
+      const sessionMemorySystem = this._buildSessionMemorySummarySystemForApi(session);
+      if (sessionMemorySystem) {
+        let memoryInsertAt = 0;
+        while (memoryInsertAt < messages.length && String(messages[memoryInsertAt]?.role || '') === 'system') {
+          memoryInsertAt += 1;
+        }
+        messages.splice(memoryInsertAt, 0, SCContext.system('summary', sessionMemorySystem));
+        if (!opts.preview) this._logMemoryEnhanceDebug('inject-summary-system', {
+          sessionId: targetSessionId,
+          inserted: true,
+          summaryChars: sessionMemorySystem.length
+        });
+      } else {
+        if (!opts.preview) this._logMemoryEnhanceDebug('inject-summary-system', {
+          sessionId: targetSessionId,
+          inserted: false
+        });
+      }
+      // 保留用户原文，整理跨会话、朋友圈和论坛注入块
+      const crossSessionSystemBlocks = [];
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const m = messages[i];
+        const content = String(m?.content || '').trim();
+        if (m.role === 'assistant' && content.startsWith('【跨会话记忆｜')) {
+          crossSessionSystemBlocks.unshift(content);
+          messages.splice(i, 1);
+          continue;
+        }
+        if (m.role === 'user') continue;
+        if (content.startsWith('【朋友圈互动信号摘要】')) {
+          messages.splice(i, 1);
+          continue;
+        }
+        if (content.startsWith('【论坛互动信号摘要】') || content.startsWith('【用户论坛行为摘要】')) {
+          messages.splice(i, 1);
+        }
+      }
+
+      const momentsContextSystem = await this._buildMomentsContextAssistantForSession(session, participants);
+      const forumContextSystem = await this._buildForumContextSystemForSession(session);
+
+      // 基准插入位：现有 system 段末尾（即世界书 system 之后、history 之前）
+      let insertAt = 0;
+      while (insertAt < messages.length && String(messages[insertAt]?.role || '') === 'system') {
+        insertAt += 1;
+      }
+      // 顺序：跨会话记忆 -> 朋友圈互动信号 -> 论坛互动信号
+      crossSessionSystemBlocks.forEach((content) => {
+        messages.splice(insertAt, 0, SCContext.system('cross', content));
+        insertAt += 1;
+      });
+      if (momentsContextSystem) {
+        messages.splice(insertAt, 0, SCContext.system('moments', momentsContextSystem));
+        insertAt += 1;
+      }
+      if (forumContextSystem) {
+        messages.splice(insertAt, 0, SCContext.system('forum', forumContextSystem));
+        insertAt += 1;
+      }
+      try {
+        const sparkContextSystem = this._buildSparkContextSystemForApi(targetSessionId);
+        if (sparkContextSystem) {
+          let sparkInsertAt = 0;
+          while (sparkInsertAt < messages.length && String(messages[sparkInsertAt]?.role || '') === 'system') {
+            sparkInsertAt += 1;
+          }
+          messages.splice(sparkInsertAt, 0, SCContext.system('spark', sparkContextSystem));
+        }
+      } catch (eSparkCtx) {}
+      try {
+        if (typeof CalendarPage !== 'undefined' && CalendarPage) {
+          const cycleSystem = typeof CalendarPage.buildCycleStyleSystemForApi === 'function'
+            ? await CalendarPage.buildCycleStyleSystemForApi()
+            : '';
+          const eventsSystem = typeof CalendarPage.buildCalendarTimelineForParticipantsApi === 'function'
+            ? await CalendarPage.buildCalendarTimelineForParticipantsApi(participantIds)
+            : (typeof CalendarPage.buildCalendarContextForParticipantsApi === 'function'
+              ? await CalendarPage.buildCalendarContextForParticipantsApi(participantIds)
+              : '');
+          const calendarBlocks = [cycleSystem, eventsSystem].filter((s) => String(s || '').trim());
+          if (calendarBlocks.length) {
+            let calInsertAt = 0;
+            while (calInsertAt < messages.length && String(messages[calInsertAt]?.role || '') === 'system') {
+              calInsertAt += 1;
+            }
+            calendarBlocks.forEach((content) => {
+              messages.splice(calInsertAt, 0, SCContext.system(content === cycleSystem ? 'cycle' : 'calendar', content));
+              calInsertAt += 1;
+            });
+          }
+        }
+      } catch (eCalCtx) {}
+      if (requestMode === 0) {
+        const proactiveZoneSystem = await this._buildProactiveSystemZoneForSession(targetSessionId);
+        if (proactiveZoneSystem) {
+          const timeHintIdx = messages.findIndex((m) =>
+            m &&
+            m.role === 'system' &&
+            String(m.content || '').includes('【系统自动注入的时间行（必读）】')
+          );
+          const insertAt = timeHintIdx >= 0 ? (timeHintIdx + 1) : Math.min(1, messages.length);
+          messages.splice(insertAt, 0, SCContext.system('proactive', proactiveZoneSystem));
+        }
+      }
+
+      // 语音/视频通话口吻额外约束：口头化、语气化、禁止动作描写
+      if (voiceCallRequest) {
+        const modeLabel = voiceCallMode === 'video' ? '视频通话' : '语音通话';
+        const typeRule = voiceCallMode === 'video'
+          ? '消息类型限制：只允许 [语音] 或 [动作]，禁止 [消息] 及其他类型。'
+          : '消息类型限制：只允许 [语音]，禁止 [消息]、[动作] 及其他类型。';
+        messages.unshift({
+          role: 'system',
+          content: `当前语境：正在${modeLabel}中。请用正常${modeLabel}的口吻回答，尽量简短，表达更口头化和语气化。禁止动作描写（不要写线下行为或具体动作）。${typeRule}`
+        });
+      }
+
+      return { session, requestMode, participants, mode, messages };
+  },
+
   // 调用AI
   async callAI(userMessage, historyForApi, opts = {}) {
     const apiKey = Storage.get(CONFIG.STORAGE_KEYS.API_KEY);
@@ -12982,152 +13139,9 @@ const Chat = {
         requestAnimationFrame(() => this._updateTypingDisplay());
       } catch (e0) {}
 
-      // 读取目标会话的参与角色（用 targetSessionId，不用 this.currentSessionId）
-      const session = await Storage.dbGet('sessions', targetSessionId);
-      const requestMode = Number(opts.scSendMode ?? session?.mode) === 1 ? 1 : 0;
-      
-      const participantIds = Array.isArray(session?.participantCharacterIds)
-        ? session.participantCharacterIds.filter(Boolean)
-        : [];
-      const characterMap = await this.getCharacterMap(true);
-      const participants = participantIds.map((id) => characterMap.get(String(id))).filter(Boolean);
-
-      const mode = participants.length > 1 ? 'group' : 'single';
-      const mask = await this._getEffectiveMaskForSession(session);
-      const stickers = await this._getAlbumStickers();
-      let globalWorldBook = null;
-      try {
-        globalWorldBook = await Storage.worldbookGlobalGet();
-      } catch (e) {}
-      const messages = ChatMessageBuilder.buildChatMessages({
-        mode,
-        characters: participants,
-        history: Array.isArray(historyForApi) ? historyForApi : this.messages,
-        userInput: userMessage,
-        userContentParts: opts.userContentParts || null,
-        explicitVision: opts.explicitVision === true,
-        conversationMode: requestMode,
-        globalWorldBook,
-        mask,
-        stickers,
-        suggestedReplyEnabled: this._isSuggestedReplyEnabledGlobal(),
-        appendApiUserTimeLine: requestMode === 0
-      });
-      const sessionMemorySystem = this._buildSessionMemorySummarySystemForApi(session);
-      if (sessionMemorySystem) {
-        let memoryInsertAt = 0;
-        while (memoryInsertAt < messages.length && String(messages[memoryInsertAt]?.role || '') === 'system') {
-          memoryInsertAt += 1;
-        }
-        messages.splice(memoryInsertAt, 0, { role: 'system', content: sessionMemorySystem });
-        this._logMemoryEnhanceDebug('inject-summary-system', {
-          sessionId: targetSessionId,
-          inserted: true,
-          summaryChars: sessionMemorySystem.length
-        });
-      } else {
-        this._logMemoryEnhanceDebug('inject-summary-system', {
-          sessionId: targetSessionId,
-          inserted: false
-        });
-      }
-      // 强制清洗旧注入块：无论原 role 是什么，都先移除旧的跨会话/朋友圈/论坛摘要块
-      const crossSessionSystemBlocks = [];
-      for (let i = messages.length - 1; i >= 0; i--) {
-        const m = messages[i];
-        const content = String(m?.content || '').trim();
-        if (content.startsWith('【跨会话记忆｜')) {
-          crossSessionSystemBlocks.unshift(content);
-          messages.splice(i, 1);
-          continue;
-        }
-        if (content.startsWith('【朋友圈互动信号摘要】')) {
-          messages.splice(i, 1);
-          continue;
-        }
-        if (content.startsWith('【论坛互动信号摘要】') || content.startsWith('【用户论坛行为摘要】')) {
-          messages.splice(i, 1);
-        }
-      }
-
-      const momentsContextSystem = await this._buildMomentsContextAssistantForSession(session, participants);
-      const forumContextSystem = await this._buildForumContextSystemForSession(session);
-
-      // 基准插入位：现有 system 段末尾（即世界书 system 之后、history 之前）
-      let insertAt = 0;
-      while (insertAt < messages.length && String(messages[insertAt]?.role || '') === 'system') {
-        insertAt += 1;
-      }
-      // 顺序：跨会话记忆 -> 朋友圈互动信号 -> 论坛互动信号
-      crossSessionSystemBlocks.forEach((content) => {
-        messages.splice(insertAt, 0, { role: 'system', content });
-        insertAt += 1;
-      });
-      if (momentsContextSystem) {
-        messages.splice(insertAt, 0, { role: 'system', content: momentsContextSystem });
-        insertAt += 1;
-      }
-      if (forumContextSystem) {
-        messages.splice(insertAt, 0, { role: 'system', content: forumContextSystem });
-        insertAt += 1;
-      }
-      try {
-        const sparkContextSystem = this._buildSparkContextSystemForApi(targetSessionId);
-        if (sparkContextSystem) {
-          let sparkInsertAt = 0;
-          while (sparkInsertAt < messages.length && String(messages[sparkInsertAt]?.role || '') === 'system') {
-            sparkInsertAt += 1;
-          }
-          messages.splice(sparkInsertAt, 0, { role: 'system', content: sparkContextSystem });
-        }
-      } catch (eSparkCtx) {}
-      try {
-        if (typeof CalendarPage !== 'undefined' && CalendarPage) {
-          const cycleSystem = typeof CalendarPage.buildCycleStyleSystemForApi === 'function'
-            ? await CalendarPage.buildCycleStyleSystemForApi()
-            : '';
-          const eventsSystem = typeof CalendarPage.buildCalendarTimelineForParticipantsApi === 'function'
-            ? await CalendarPage.buildCalendarTimelineForParticipantsApi(participantIds)
-            : (typeof CalendarPage.buildCalendarContextForParticipantsApi === 'function'
-              ? await CalendarPage.buildCalendarContextForParticipantsApi(participantIds)
-              : '');
-          const calendarBlocks = [cycleSystem, eventsSystem].filter((s) => String(s || '').trim());
-          if (calendarBlocks.length) {
-            let calInsertAt = 0;
-            while (calInsertAt < messages.length && String(messages[calInsertAt]?.role || '') === 'system') {
-              calInsertAt += 1;
-            }
-            calendarBlocks.forEach((content) => {
-              messages.splice(calInsertAt, 0, { role: 'system', content });
-              calInsertAt += 1;
-            });
-          }
-        }
-      } catch (eCalCtx) {}
-      if (requestMode === 0) {
-        const proactiveZoneSystem = await this._buildProactiveSystemZoneForSession(targetSessionId);
-        if (proactiveZoneSystem) {
-          const timeHintIdx = messages.findIndex((m) =>
-            m &&
-            m.role === 'system' &&
-            String(m.content || '').includes('【系统自动注入的时间行（必读）】')
-          );
-          const insertAt = timeHintIdx >= 0 ? (timeHintIdx + 1) : Math.min(1, messages.length);
-          messages.splice(insertAt, 0, { role: 'system', content: proactiveZoneSystem });
-        }
-      }
-
-      // 语音/视频通话口吻额外约束：口头化、语气化、禁止动作描写
-      if (voiceCallRequest) {
-        const modeLabel = voiceCallMode === 'video' ? '视频通话' : '语音通话';
-        const typeRule = voiceCallMode === 'video'
-          ? '消息类型限制：只允许 [语音] 或 [动作]，禁止 [消息] 及其他类型。'
-          : '消息类型限制：只允许 [语音]，禁止 [消息]、[动作] 及其他类型。';
-        messages.unshift({
-          role: 'system',
-          content: `当前语境：正在${modeLabel}中。请用正常${modeLabel}的口吻回答，尽量简短，表达更口头化和语气化。禁止动作描写（不要写线下行为或具体动作）。${typeRule}`
-        });
-      }
+      const plan = SCContext.load(targetSessionId);
+      const { session, requestMode, participants, mode, messages } =
+        await this.buildSCContext(targetSessionId, userMessage, historyForApi, opts, plan);
 
       const normalizeVoiceCallReplyForMode = (raw, callMode) => {
         const lines = String(raw || '').split('\n').map(l => String(l || '').trim()).filter(Boolean);
@@ -13180,7 +13194,7 @@ const Chat = {
           temperature: this._getApiTemperatureForRequest(),
           ...(maxTokChat != null ? { max_tokens: maxTokChat } : {})
         }
-      }, session);
+      }, session, null, plan);
       // API 已返回：标题不再长期停在「正在输入中」，后续逐条回显在后台继续
       this._clearTypingIfMatches(targetSessionId);
 

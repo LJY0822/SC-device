@@ -41,24 +41,25 @@ const ChatMessageBuilder = {
       this.isRealTimeAwarenessEnabled() &&
       String(userInput || '').trim().length > 0;
 
+    const mark = options?.mark || ((key, rows) => rows);
     return [
       // 先定角色：让 persona system 永远排在第一个
-      ...this._buildPersonaSystem(isGroup, characters, mask),
+      ...mark('persona', this._buildPersonaSystem(isGroup, characters, mask)),
       // 再给通用语境与协议说明（线上/线下）
-      ...this._buildChatModeSystem(isGroup, characters, mask, stickers, userSentImageDescriptions, conversationMode, suggestedReplyEnabled),
-      ...this._buildSparkStreakGuideSystem(),
+      ...mark('format', this._buildChatModeSystem(isGroup, characters, mask, stickers, userSentImageDescriptions, conversationMode, suggestedReplyEnabled)),
+      ...mark('sparkRule', this._buildSparkStreakGuideSystem()),
       // 再补充当前时间与时间戳注入说明
-      ...this._buildCurrentTimeSystem(characters, mask),
-      ...this._buildOnlineApiTimestampHintSystem(conversationMode, appendApiUserTimeLine),
-      ...this._buildCrossModeMergedHistoryHintSystem(history),
+      ...mark('time', this._buildCurrentTimeSystem(characters, mask)),
+      ...mark('time', this._buildOnlineApiTimestampHintSystem(conversationMode, appendApiUserTimeLine)),
+      ...mark('merge', this._buildCrossModeMergedHistoryHintSystem(history)),
       // 世界书等额外设定
-      ...this._buildWorldBookSystem(isGroup, characters, userInput, history, globalWorldBook),
+      ...mark('world', this._buildWorldBookSystem(isGroup, characters, userInput, history, globalWorldBook)),
       // 历史与本轮用户输入
-      ...this._buildHistoryMessages(isGroup, history, appendApiUserTimeLine),
-      ...(userContentParts
+      ...this._buildHistoryMessages(isGroup, history, appendApiUserTimeLine, mark),
+      ...mark('input', userContentParts
         ? [{ role: 'user', content: userContentParts }]
         : this._buildUserMessage(userInput)),
-      ...(appendApiUserTimeLine ? this._buildOnlineApiUserTimestampMessage() : [])
+      ...mark('input', (appendApiUserTimeLine ? this._buildOnlineApiUserTimestampMessage() : []))
     ];
   },
 
@@ -1172,7 +1173,7 @@ const ChatMessageBuilder = {
   },
 
   // 历史消息
-  _buildHistoryMessages(isGroup, rawMessages, appendApiUserTimeLine = false) {
+  _buildHistoryMessages(isGroup, rawMessages, appendApiUserTimeLine = false, mark = (_, rows) => rows) {
     if (!rawMessages.length) return [];
 
     const out = [];
@@ -1181,7 +1182,8 @@ const ChatMessageBuilder = {
 
     const pushWithOptionalUserTime = (m, built) => {
       if (!built) return;
-      out.push(built);
+      const source = m._crossSessionMemory ? 'cross' : m._scRoundInput ? 'input' : 'history';
+      out.push(...mark(source, [built]));
       if (appendApiUserTimeLine && built.role === 'user') {
         const c = built.content;
         const asText = Array.isArray(c)
@@ -1189,7 +1191,7 @@ const ChatMessageBuilder = {
           : String(c || '');
         if (!isTsOnlyLine(asText)) {
           const createdAt = m && m.createdAt != null ? Number(m.createdAt) : NaN;
-          this._buildOnlineApiUserTimestampMessageFromMs(createdAt).forEach((x) => out.push(x));
+          this._buildOnlineApiUserTimestampMessageFromMs(createdAt).forEach((x) => out.push(...mark('time', [x])));
         }
       }
     };
