@@ -227,6 +227,44 @@ const SCVolumes = {
     this.assertIdle();this.busy=true;const old=ProactiveScheduler.importing;ProactiveScheduler.importing=true;
     try{return await ProactiveScheduler._exclusive(fn);}finally{ProactiveScheduler.importing=old;this.busy=false;}
   },
+  // Save an already generated SC-BACKUP-2 set. No writes to the application database.
+  async saveFolder(db, root, m) {
+    if (m?.format !== this.format || !m.volumes?.length || !/^[a-f0-9-]{36}$/i.test(m.backupId))
+      throw Error('未找到生成完毕的备份');
+    const name = 'SC_' + m.backupId;
+    const dir = await root.getDirectoryHandle(name, {create:true});
+    const write = async (filename, source, hash) => {
+      const handle = await dir.getFileHandle(filename, {create:true});
+      const existing = await handle.getFile();
+      if (existing.size) {
+        if (existing.size === source.size && await this.digest(existing) === hash) return;
+        throw Error('同名文件与本次备份不符，请选择其他文件夹：' + filename);
+      }
+      const output = await handle.createWritable();
+      try {
+        await output.write(source);
+        await output.close();
+      } catch(e) {
+        try { await output.abort(); } catch {}
+        throw e;
+      }
+      const file = await handle.getFile();
+      if (file.size !== source.size || await this.digest(file) !== hash)
+        throw Error('写入校验失败：' + filename);
+    };
+    for (const [i,v] of m.volumes.entries()) {
+      this.status('正在保存并核验 ' + (i+1) + '/' + m.volumes.length);
+      const saved = await this.get(db,'volumes',i);
+      if (v.index !== i || saved?.filename !== v.filename || saved?.blob?.size !== v.size ||
+          v.filename !== name+'_'+String(i+1).padStart(4,'0')+'_'+v.kind+'.scv' ||
+          await this.digest(saved.blob) !== v.sha256) throw Error('临时分卷异常：' + v.filename);
+      await write(v.filename, saved.blob, v.sha256);
+    }
+    this.status('正在保存并核验备份清单…');
+    const manifest = new Blob([JSON.stringify(m)],{type:'application/json'});
+    await write(name+'.scmanifest.json',manifest,await this.digest(manifest));
+    return name+' 已保存并校验 '+m.volumes.length+' 卷及清单。';
+  },
   async open(){
     const esc=SCUI.escape;
     const dialog=await SCUI.modal('分类备份与恢复',`<p>完整分卷保存全部内容；分类备份保留所需角色与设置依赖。图片和音乐无损保存。导出不改变原数据。操作期间请关闭其他 SC 标签页并保持此页前台。</p><div id="scv-stats"></div><label>导出内容<select id="scv-scope"><option value="full">完整分卷备份（推荐迁移）</option>${Object.entries(this.groups).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></label><label>聊天会话<select id="scv-session"><option value="">全部会话</option></select></label><label>每卷目标大小<select id="scv-limit"><option value="10">10 MB</option><option value="20" selected>20 MB</option><option value="50">50 MB</option></select></label><p>媒体分类包含附件所属记录和必要会话；分类包不是脱离原记录的图片集合。API 设置含密钥，请妥善保存。</p><div class="sc-dialog-actions"><button id="scv-analyze">统计容量</button><button id="scv-export" class="sc-primary">生成分卷</button></div><p id="scv-status" role="status" aria-live="polite"></p><div id="scv-files"></div><hr><p>恢复时同时选择清单与全部分卷。默认合并：原记录不覆盖，冲突版本另存于本机 KV 备份区。完整替换只接受完整分卷包。</p><label>恢复方式<select id="scv-mode"><option value="merge">安全合并，不覆盖原记录</option><option value="replace">完整替换（需要完整备份）</option></select></label><input id="scv-import" type="file" multiple accept=".scv,.json"><p>旧版 .json / .json.gz 完整备份仍从原“导入数据”入口恢复。</p>`);
@@ -248,9 +286,39 @@ const SCVolumes = {
         const files=dialog.querySelector('#scv-files');files.replaceChildren();activeDB=await this.temp('sc-backup-export-'+crypto.randomUUID());
         await this.snapshot(activeDB,scope,scope==='chat'?session:'');const m=await this.build(activeDB,limit);
         const add=(label,fn)=>{const b=document.createElement('button');b.textContent=label;b.style.cssText='display:block;width:100%;margin:8px 0;text-align:left';b.onclick=async()=>{try{await fn();b.dataset.requested='true';b.textContent=label+' · 已请求保存（请检查下载目录）';}catch(e){this.status('保存失败，可重试：'+e.message);}};files.append(b);};
+        const batch=document.createElement('p');
+        const scopeLabel=m.scope==='full'?'完整备份':this.groups[m.scope];
+        const sessionLabel=m.sessionId?' · '+dialog.querySelector('#scv-session').selectedOptions[0].textContent:'';
+        batch.textContent=scopeLabel+sessionLabel+' · '+new Date(m.createdAt).toLocaleString()+' · '+m.volumes.length+' 卷 · '+(m.volumes.reduce((n,v)=>n+v.size,0)/1048576).toFixed(1)+' MB';
+        files.append(batch);
+        const supported=typeof window.showDirectoryPicker==='function';
+        if(supported){
+          const all=document.createElement('button');
+          all.id='sc-save-all';
+          all.className='sc-primary';
+          all.style.width='100%';
+          all.textContent='一次保存全部分卷和清单';
+          all.onclick=async()=>{
+            setBusy(true);
+            let root;
+            try{
+              root=await window.showDirectoryPicker({mode:'readwrite'});
+              this.status(await this.saveFolder(activeDB,root,m));
+            }catch(e){
+              this.status(!root&&e.name==='AbortError'?'已取消选择，分卷仍可保存。':
+                '保存未完成：'+e.message+'。可在当前窗口重新选择原目录续存，或逐个下载。');
+            }finally{setBusy(false);}
+          };
+          files.append(all);
+        }
+        const hint=document.createElement('p');
+        hint.textContent=supported?'请选择本地文件夹。中断后保持窗口打开，重选同一目录可跳过已核验文件。也可在下方逐个下载。':'当前浏览器不支持文件夹保存，请逐个下载清单和全部分卷，并核对下载目录。';
+        files.append(hint);
         add('保存备份清单',()=>Storage.downloadBlob(new Blob([JSON.stringify(m)],{type:'application/json'}),`SC_${m.backupId}.scmanifest.json`));
         for(const v of m.volumes)add(`保存第 ${v.index+1}/${m.volumes.length} 卷 · ${(v.size/1048576).toFixed(1)} MB · ${v.kind==='asset'?'原始媒体':'文字与设置'}`,async()=>{const saved=await this.get(activeDB,'volumes',v.index);await Storage.downloadBlob(saved.blob,saved.filename);});
-        this.status(`生成成功：${m.volumes.length} 卷。请逐个保存清单和全部分卷，浏览器无法保证文件已落盘，请核对下载目录。关闭窗口将释放临时副本。`);
+        this.status('分卷已生成，尚未保存。关闭窗口将释放临时副本。');
+        files.scrollIntoView({block:'nearest'});
+
       });}catch(e){this.status('导出未完成，原数据未改动：'+e.message);}finally{setBusy(false);}
     };
     dialog.querySelector('#scv-import').onchange=async e=>{
@@ -277,3 +345,4 @@ const SCVolumes = {
 // Preserve the legacy export as an explicit compatibility option.
 const scLegacyExport=Settings.exportData.bind(Settings);
 Settings.exportData=()=>SCUI.modal('备份方式','<p>手机大数据建议使用分类分卷，避免一次展开全部图片和音乐。</p><div class="sc-dialog-actions"><button id="scv-open" class="sc-primary">分类 / 分卷 / 恢复</button><button id="scv-legacy">旧版完整压缩包</button></div>',d=>{d.querySelector('#scv-open').onclick=()=>{d.close();SCVolumes.open();};d.querySelector('#scv-legacy').onclick=()=>{d.close();scLegacyExport();};});
+
