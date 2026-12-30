@@ -23,10 +23,17 @@ const SCContext = (() => {
   }
   const disabled = (plan,id) => plan.custom && plan.off.includes(id);
   function history(rows,plan) {
-    if(!plan.custom) return rows;
+    // Resuming a pre-RP23 independent round can bring back an old packed block.
+    // Only strip the prefix explicitly tagged by the old packer, never quoted dialogue.
     return rows.filter(m=>!disabled(plan,'cross') || !m?._crossSessionMemory).map(m=>{
-      if(!disabled(plan,'summary') || !m?._summaryPrefix) return m;
-      return {...m,content:m.content.replace(m._summaryPrefix,'')};
+      const prefix=m?._summaryPrefix;
+      if(m?.role!=='assistant' || typeof prefix!=='string' ||
+        !prefix.startsWith('【会话总结】\n') || !prefix.endsWith('\n【实时历史片段】\n\n') ||
+        typeof m.content!=='string') return m;
+      const header=m.content.match(/^【跨模式历史合并记录｜(?:线上|线下)片段】\n\n/)?.[0];
+      if(!header || !m.content.startsWith(prefix,header.length)) return m;
+      const {_summaryPrefix,...rest}=m;
+      return {...rest,content:header+m.content.slice(header.length+prefix.length)};
     });
   }
   function arrange(rows,plan) {
@@ -99,8 +106,22 @@ const SCContext = (() => {
     return snapshot({model:model||'gpt-3.5-turbo',messages,temperature:Chat._getApiTemperatureForRequest(),
       ...(max!=null?{max_tokens:max}:{}),stream:Chat._isApiStreamEnabled()},plan,actor,null);
   }
+  function diagnostics(row) {
+    const counts={summary:0,embedded:0,online:0,offline:0,other:0};
+    row.body.messages.forEach((m,i)=>{
+      if(row.ids[i]==='summary') counts.summary++;
+      if(row.ids[i]!=='history') return;
+      const match=m.role==='assistant' && typeof m.content==='string' &&
+        m.content.match(/^【跨模式历史合并记录｜(线上|线下)片段】\n\n/);
+      const key=match?(match[1]==='线上'?'online':'offline'):'other';
+      counts[key]+=estimate(m.content);
+      if(match && m.content.startsWith('【会话总结】\n',match[0].length)) counts.embedded++;
+    });
+    return counts;
+  }
   function renderSnapshot(host,row) {
     const esc=SCUI.escape;
+    const diag=diagnostics(row);
     const groups=[];
     row.body.messages.forEach((m,i)=>{
       const id=row.ids[i];
@@ -120,6 +141,12 @@ const SCContext = (() => {
         <div>${new Set(row.ids).size} 个来源　/　${row.ids.filter(id=>id==='history').length} 条历史消息块</div>
         <small>${info} · ${when}</small>
       </section>
+      <details><summary>去重检查 · 独立总结 ${diag.summary} 份 · 片段内 ${diag.embedded} 份</summary>
+        <p>${diag.embedded||diag.summary>1?'检测到额外总结，请检查下方来源。':'未发现重复注入的总结块。'} 仅检查请求结构，保留重复发言和原始记录。</p>
+        <div class="rp-out">跨模式 · 线上片段<span>≈ ${diag.online.toLocaleString()} tokens</span></div>
+        <div class="rp-out">跨模式 · 线下片段<span>≈ ${diag.offline.toLocaleString()} tokens</span></div>
+        <div class="rp-out">其余聊天历史<span>≈ ${diag.other.toLocaleString()} tokens</span></div>
+      </details>
       <h3>注入顺序</h3>
       <p>横条表示估算文本占比。图片及协议开销未计入，实际用量以服务商为准。</p>
       ${groups.map((g,i)=>`<details><summary><i>${String(i+1).padStart(2,'0')}</i><b>${names[g.id]}</b><span>≈ ${g.tokens} · ${Math.round(g.tokens*100/(sum||1))}%</span></summary>
@@ -142,7 +169,7 @@ const SCContext = (() => {
     d.id='sc-rp01';
     d.setAttribute('aria-label','上下文编排');
     d.innerHTML=`
-      <header><button data-close aria-label="返回">‹</button><strong>上下文编排</strong><small>RP-01</small></header>
+      <header><button data-close aria-label="返回">‹</button><strong>上下文编排</strong><small>RP-01.1</small></header>
       <main>
         <section class="rp-overview"><small>当前会话　/　下一轮</small><strong data-overview></strong></section>
         <div class="rp-tabs"><button data-default>SC 默认</button><button data-custom>自定义</button></div>
@@ -265,5 +292,5 @@ const SCContext = (() => {
     d.showModal();
     render();
   }
-  return {open,load,normalize,history,mark,system,arrange,record,preview};
+  return {open,load,normalize,history,mark,system,arrange,record,preview,diagnostics};
 })();
