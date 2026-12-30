@@ -5528,7 +5528,26 @@
   margin-bottom: 10px;
 }
 .yd-session-memory-range-input {
-  width: 72px !important;
+  box-sizing: border-box;
+  width: 6.8ch !important;
+  height: 34px;
+  padding: 2px 3px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  font-size: 16px;
+  text-align: center;
+}
+.yd-sm-range-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.yd-session-memory-range-input[aria-invalid="true"] {
+  border-color: #b33;
 }
 .yd-session-memory-range-chars {
   font-size: 12px;
