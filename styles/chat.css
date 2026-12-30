@@ -5528,7 +5528,26 @@
   margin-bottom: 10px;
 }
 .yd-session-memory-range-input {
-  width: 72px !important;
+  box-sizing: border-box;
+  width: 6.8ch !important;
+  height: 34px;
+  padding: 2px 3px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  font-size: 16px;
+  text-align: center;
+}
+.yd-sm-range-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.yd-session-memory-range-input[aria-invalid="true"] {
+  border-color: #b33;
 }
 .yd-session-memory-range-chars {
   font-size: 12px;
@@ -6046,3 +6065,25 @@ details.sc-tool-card pre { padding: 6px; max-height: 48vh; overflow: auto; }
 html[data-sc-mode] #page-chat .sc-recall button { background: transparent !important; color: var(--ui-muted) !important; }
 html[data-sc-mode] #page-chat .sc-recall button + button { color: var(--ui-accent) !important; }
 html[data-sc-mode] #page-chat .sc-tool-card [data-sc-copy] { background: var(--ui-soft) !important; }
+
+/* Search within the open conversation or its memory book. */
+input.yd-record-search {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 10px;
+  color: inherit;
+  background: var(--ui-card, #fff);
+  border: 1px solid var(--ui-line, #bbb);
+  border-radius: 8px;
+  font-size: 16px;
+}
+.yd-search-status { margin: 8px 0; font-size: 13px; }
+.yd-search-panel { display: flex; flex-direction: column; max-width: 540px; box-sizing: border-box; }
+.yd-search-results { overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
+.yd-search-results details { border-top: 1px solid var(--ui-line, #ddd); }
+.yd-search-results summary { cursor: pointer; padding: 12px 0; line-height: 1.55; }
+.yd-search-results strong { font-size: 13px; }
+.yd-search-results p { white-space: pre-wrap; padding: 8px; font-size: 14px; }
+.yd-search-hit { border-left: 3px solid var(--ui-accent, #65704e); background: var(--ui-soft, #eee); }
+#yd-chat-search-modal [hidden], #yd-session-memory-history-list [hidden] { display: none !important; }
