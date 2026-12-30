@@ -114,6 +114,60 @@ const run=vm.runInThisContext('(async (window, localStorage)=>{'+source+'\n'+`
         cases++;
       }
     }
+    const hist=Array.from({length:95},(_,i)=>({userRoundFrom:i+1,userRoundTo:i+1,
+      text:(i===0?'苹果忌口':i===1?'隐藏苹果':'普通')+'记录'+i+'字'.repeat(1300),enabled:i!==1}));
+    const unchanged=JSON.stringify(hist);
+    const layered=SCContext.normalize({layers:{enabled:true,core:'核心标记',stage:'阶段标记'}});
+    const choose=(input,opts={})=>SCContext.selectMemory(hist,{...layered.layers,...opts},input);
+    const chosen=choose('苹果');
+    if(chosen.stats.recent!==5||chosen.stats.recall!==1||!chosen.content.includes('苹果忌口')||chosen.content.includes('隐藏苹果'))throw Error('recall');
+    if(choose('').stats.recall||choose('苹果',{recall:0}).stats.recall||choose('',{recent:0}).stats.recent)throw Error('limits');
+    const small=choose('苹果',{budget:4000});
+    if(small.content.length>4000||!small.stats.skipped||!small.content.includes('记录94'))throw Error('budget');
+    if(JSON.stringify(hist)!==unchanged||SCContext.load('b').layers.enabled)throw Error('mutation');
+    session.memoryEnhanceHistory=hist;
+    session.memoryEnhanceEnabled=false;
+    if(SCContext.memory(session,layered,'苹果'))throw Error('master disabled');
+    session.memoryEnhanceEnabled=true;
+    if(SCContext.memory(session,{...layered,custom:true,off:['summary']},'苹果'))throw Error('source disabled');
+    Chat.messages=[{id:'q',sessionId:'a',role:'user',content:'苹果',_pending:true,mode:0}];
+    Chat._pendingUserQueue=['q'];
+    session.mode=0;
+    for(const group of ['single','shared','independent']){
+      session.scGroupMode=group;
+      session.participantCharacterIds=group==='single'?['1']:['1','2'];
+      const snap=await SCContext.preview('a',layered);
+      const built=group==='independent'?await SCChat.actorContext({mode:0,userMessage:'苹果',history:[]},session,actor,[],layered)
+        :await Chat.buildSCContext('a','苹果',[],{preview:false},layered);
+      await SCChat.complete({baseUrl:'https://example.invalid',apiKey:'fake',payload:{messages:built.messages}},session,null,layered);
+      const block=snap.body.messages[snap.ids.indexOf('summary')]?.content;
+      if(block!==chosen.content||wire.messages.filter(m=>m.content===block).length!==1||snap.layers.recall!==1)throw Error('wire '+group);
+      if(JSON.stringify(snap.plan).includes('核心标记'))throw Error('notes leaked');
+    }
+    if(!SCContext.memory(session,SCContext.normalize(),'').includes('记录22'))throw Error('legacy');
+    const all=hist.map(x=>({...x,enabled:true}));
+    const groups=SCContext.batches(all);
+    if(groups.length!==10||groups[9].sources.length!==5||SCContext.batches(hist)[9].sources.length!==4)throw Error('batches');
+    let calls=0;
+    const SCAuxAPI={request:async(messages,opts,signal)=>{
+      if(signal?.aborted)throw Error('cancelled');
+      if(messages.length!==2||!messages[1].content.includes('记录0'))throw Error('input');
+      calls++;
+      return {choices:[{message:{content:calls===1?JSON.stringify({stage:'海边旅行',facts:['喜欢海鲜','喜欢海鲜']}):'bad response'}}]};
+    }};
+    const result=await SCContext.extract(groups[0]);
+    if(result.facts.length!==1||layered.layers.core.includes('喜欢海鲜'))throw Error('automatic write');
+    await SCContext.extract(groups[0]).then(()=>{throw Error('accepted invalid response')},()=>{});
+    const cfg={...layered.layers,budget:24000,stages:groups.map((g,i)=>({id:g.id,sources:g.sources,text:'阶段内容'+i}))};
+    const sample=SCContext.selectMemory(all,cfg,'');
+    if(sample.stats.stages!==3||sample.content.includes('阶段内容9')||sample.content.includes('阶段内容5')||!sample.content.includes('阶段内容8'))throw Error('decay and recent exclusion');
+    all[81].enabled=false;
+    if(SCContext.selectMemory(all,cfg,'').content.includes('阶段内容8'))throw Error('stale');
+    all[81].enabled=true;all[81].text='更正';
+    if(SCContext.selectMemory(all,cfg,'').content.includes('阶段内容8'))throw Error('edit');
+    if(!SCContext.selectMemory(all,cfg,'苹果').content.includes('苹果忌口'))throw Error('older recall');
+    console.log('RP-02 PASS: 10 batches, candidate isolation, invalid JSON, decay, source edits and exclusions');
+    console.log('RP-02 PASS: 95 summaries, limits, disabled sources, isolation, preview and mock requests');
     console.log('RP-01.1 PASS',cases,'cases + legacy and quote checks');
 `+'})');
 run(window,localStorage).then(()=>console.log('RP-01 PASS'));

@@ -8059,6 +8059,7 @@ const Chat = {
     const s = await Storage.dbGet('sessions', sid);
     if (s) {
       if (clearMemory) {
+        try { SCContext.clearLayers(sid); } catch (e) { console.warn("分层设置清除失败",e); }
         try { s.memoryEnhanceHistory = []; } catch (e) {}
         try {
           s.onlineMemoryText = '';
@@ -12968,7 +12969,7 @@ const Chat = {
         suggestedReplyEnabled: this._isSuggestedReplyEnabledGlobal(),
         appendApiUserTimeLine: requestMode === 0
       });
-      const sessionMemorySystem = this._buildSessionMemorySummarySystemForApi(session);
+      const sessionMemorySystem = SCContext.memory(session,plan,userMessage);
       if (sessionMemorySystem) {
         let memoryInsertAt = 0;
         while (memoryInsertAt < messages.length && String(messages[memoryInsertAt]?.role || '') === 'system') {
