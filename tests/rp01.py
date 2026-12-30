@@ -82,7 +82,8 @@ with sync_playwright() as pw:
     page.click('[data-next]')
     page.click('[data-layers] summary')
     page.check('[data-layer=enabled]')
-    page.fill('[data-layer=core]','核心测试')
+    page.click('[data-add]')
+    page.fill('[data-items] textarea','核心测试')
     page.select_option('[data-layer=budget]','8000')
     page.wait_for_selector('.rp-layer-report')
     assert page.evaluate("!SCContext.load('a').layers.enabled")
@@ -94,14 +95,14 @@ with sync_playwright() as pw:
     page.click('[data-run]')
     page.wait_for_selector('[data-review] summary')
     page.click('[data-review] > details > summary')
-    assert page.input_value('[data-layer=core]')=='核心测试'
+    assert page.locator('[data-items] textarea').first.input_value()=='核心测试'
     page.get_by_text('确认加入核心记忆',exact=True).click()
-    assert '测试候选' in page.input_value('[data-layer=core]')
+    assert page.locator('[data-items] textarea').last.input_value()=='测试候选'
     page.click('[data-save]')
     page.click('[data-close]')
     page.evaluate("SCContext.open('a')")
     page.click('[data-layers] summary')
-    assert '测试候选' in page.input_value('[data-layer=core]')
+    assert page.locator('[data-items] textarea').last.input_value()=='测试候选'
     assert page.input_value('[data-layer=budget]')=='8000'
     page.uncheck('[data-layer=enabled]')
     page.click('[data-save]')
