@@ -924,6 +924,12 @@
                 </svg>
               </div>
             </div>
+            <button type="button" class="settings-item" id="yd-chat-search" style="width:100%;background:transparent;border:0;text-align:left">
+              <span class="settings-label">聊天记录搜索</span>
+              <span class="settings-value-container"><span class="settings-value">按关键词查找</span>
+                <svg class="settings-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg>
+              </span>
+            </button>
           </div>
 
           <div class="settings-card">
@@ -2358,6 +2364,8 @@
 
           <div class="yd-session-memory-section-title">历史记忆书</div>
           <div class="yd-session-memory-card">
+            <input class="yd-record-search" id="yd-history-search" type="search" aria-label="搜索历史记忆书" placeholder="搜索历史记忆全文" autocomplete="off">
+            <div class="yd-search-status" id="yd-history-search-status" role="status"></div>
             <div class="yd-session-memory-history" id="yd-session-memory-history-list"></div>
           </div>
         </div>
