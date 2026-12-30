@@ -112,7 +112,9 @@ const SessionMemory = {
       if (!sid) return;
       State.apiSettingsReturnPage = 'page-session-memory';
       State.sessionMemoryReturnSessionId = sid;
-      State.sessionMemoryReturnPage = 'page-chat-settings';
+      const search = document.getElementById('yd-history-search');
+    if (search) search.value = '';
+    State.sessionMemoryReturnPage = 'page-chat-settings';
       State.switchPage('page-settings-api');
       try {
         if (typeof Settings !== 'undefined' && Settings.loadSettings) Settings.loadSettings();
@@ -133,6 +135,8 @@ const SessionMemory = {
     const sid = String((typeof Chat !== 'undefined' && Chat.currentSessionId) ? Chat.currentSessionId : '').trim();
     if (!sid) return;
     this._currentSessionId = sid;
+    const search = document.getElementById('yd-history-search');
+    if (search) search.value = '';
     State.sessionMemoryReturnPage = 'page-chat-settings';
     State.sessionMemoryReturnSessionId = sid;
     try { State.switchPage('page-session-memory'); } catch (e) {}
@@ -180,6 +184,7 @@ const SessionMemory = {
         await Storage.dbPut('sessions', session);
       } catch (eStrip) {}
     }
+    if (sid !== this._currentSessionId) return;
     const def = this._getDefaults();
     const enabled = session && typeof session.memoryEnhanceEnabled === 'boolean' ? session.memoryEnhanceEnabled : def.enabled;
     const every = Number(session?.memoryEnhanceEveryRounds);
@@ -253,6 +258,131 @@ const SessionMemory = {
           });
         });
       }
+      this._bindHistorySearch(listEl, history);
+    }
+  },
+
+  _searchSnippet(text, query) {
+    const at = text.toLowerCase().indexOf(query);
+    if (at < 0) return null;
+    const start = Math.max(0, at - 35);
+    const end = at + query.length + 65;
+    return (start ? '…' : '') + this._escape(text.slice(start, at)) +
+      '<mark>' + this._escape(text.slice(at, at + query.length)) + '</mark>' +
+      this._escape(text.slice(at + query.length, end)) + (end < text.length ? '…' : '');
+  },
+
+  _bindHistorySearch(list, history) {
+    const field = document.getElementById('yd-history-search');
+    const status = document.getElementById('yd-history-search-status');
+    if (!field || !status) return;
+    const texts = new Map(history.map(h => [String(h.id), String(h.text || '').trim()]));
+    const entries = Array.from(list.querySelectorAll('.yd-session-memory-history-row'), row => {
+      const preview = row.querySelector('.yd-session-memory-history-item__preview');
+      return { row, preview, original: preview.textContent, text: texts.get(row.dataset.id) || '' };
+    });
+    field.oninput = () => {
+      const query = field.value.trim().toLowerCase();
+      let count = 0;
+      for (const { row, preview, original, text } of entries) {
+        const snippet = query ? this._searchSnippet(text, query) : null;
+        row.hidden = !!query && snippet === null;
+        if (row.hidden) continue;
+        count++;
+        if (query) preview.innerHTML = snippet;
+        else preview.textContent = original;
+      }
+      status.textContent = !query ? '' : count ? `找到 ${count} 条记忆` : '未找到相关记忆';
+    };
+    field.oninput();
+  },
+
+  async openChatSearch(sessionId) {
+    if (!sessionId) return;
+    document.getElementById('yd-chat-search-modal')?.remove();
+    const modal = document.createElement('div');
+    modal.className = 'yd-modal yd-modal--active';
+    modal.id = 'yd-chat-search-modal';
+    modal.innerHTML = `
+      <div class="yd-modal-content yd-search-panel" role="dialog" aria-modal="true" aria-label="聊天记录搜索">
+        <div class="yd-modal-header"><strong>聊天记录搜索</strong>
+          <button type="button" class="yd-btn-close" aria-label="关闭">×</button>
+        </div>
+        <input class="yd-record-search" type="search" aria-label="搜索本会话" placeholder="输入关键词，搜索双方的消息" autocomplete="off">
+        <div class="yd-search-status" role="status">正在读取本会话…</div>
+        <div class="yd-search-results"></div>
+        <button type="button" class="yd-btn yd-btn--secondary" hidden>加载更多</button>
+      </div>`;
+    const field = modal.querySelector('input');
+    const status = modal.querySelector('[role="status"]');
+    const results = modal.querySelector('.yd-search-results');
+    const more = modal.querySelector('.yd-btn--secondary');
+    const close = () => modal.remove();
+    modal.querySelector('.yd-btn-close').onclick = close;
+    modal.onclick = e => { if (e.target === modal) close(); };
+    modal.onkeydown = e => { if (e.key === 'Escape' && !field.value) close(); };
+    document.body.appendChild(modal);
+    field.focus();
+    try {
+      const messages = await Chat._getSortedMemoryEligibleMessages(sessionId);
+      if (!modal.isConnected) return;
+      let round = 0;
+      const records = [];
+      for (const m of messages) {
+        if (m.role === 'user') round++;
+        if (m.role !== 'user' && m.role !== 'assistant') continue;
+        const text = String(m.content || '').trim();
+        if (!text) continue;
+        const role = m.role === 'user' ? '我' : '角色';
+        const time = this._formatTime(m.createdAt);
+        records.push({ text, label: [round ? `第 ${round} 轮` : '开场', role, time].filter(Boolean).join(' · ') });
+      }
+      let hits = [], offset = 0, query = '';
+      const appendPage = () => {
+        for (const i of hits.slice(offset, offset + 30)) {
+          const item = document.createElement('details');
+          const { text, label } = records[i];
+          item.innerHTML = `<summary><strong>${this._escape(label)}</strong>
+            <div>${this._searchSnippet(text, query)}</div></summary>`;
+          item.ontoggle = () => {
+            if (!item.open || item.childElementCount > 1) return;
+            for (let j = Math.max(0, i - 2); j <= Math.min(records.length - 1, i + 2); j++) {
+              const line = document.createElement('p');
+              if (j === i) line.className = 'yd-search-hit';
+              line.textContent = records[j].label + '\n' + records[j].text;
+              item.appendChild(line);
+            }
+          };
+          results.appendChild(item);
+          offset++;
+        }
+        more.hidden = offset >= hits.length;
+      };
+      more.onclick = appendPage;
+      const search = () => {
+        query = field.value.trim().toLowerCase();
+        results.textContent = '';
+        hits = [];
+        offset = 0;
+        if (query) {
+          for (let i = records.length - 1; i >= 0; i--) {
+            if (records[i].text.toLowerCase().includes(query)) hits.push(i);
+          }
+        }
+        status.textContent = !records.length ? '本会话暂无消息' : !query ? '仅搜索当前会话' :
+          hits.length ? `找到 ${hits.length} 条消息 · 点开查看上下文` : '未找到相关消息';
+        appendPage();
+        results.scrollTop = 0;
+      };
+      let timer;
+      field.oninput = () => {
+        clearTimeout(timer);
+        if (!field.value) search();
+        else timer = setTimeout(search, 150);
+      };
+      search();
+    } catch {
+      status.textContent = '读取失败，请重新打开搜索';
     }
   },
 
@@ -835,3 +965,6 @@ const SessionMemory = {
   }
 };
 
+document.getElementById('yd-chat-search')?.addEventListener('click', () => {
+  void SessionMemory.openChatSearch(Chat.currentSessionId);
+});
