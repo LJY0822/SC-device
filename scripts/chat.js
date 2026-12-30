@@ -12169,19 +12169,12 @@ const Chat = {
     };
   },
 
-  _buildDynamicMergedAssistantBlock(segMessages, segMode, userDisplayName, characterNameOf, includeOnlineUserTime, sessionSummaryText = '') {
+  _buildDynamicMergedAssistantBlock(segMessages, segMode, userDisplayName, characterNameOf, includeOnlineUserTime) {
     const rows = [];
     const modeLabel = segMode === 1 ? '线下片段' : '线上片段';
     rows.push(`【跨模式历史合并记录｜${modeLabel}】`);
     rows.push('');
-    const summary = String(sessionSummaryText || '').trim();
-    if (summary) {
-      rows.push('【会话总结】');
-      rows.push(summary);
-      rows.push('');
-      rows.push('【实时历史片段】');
-      rows.push('');
-    }
+    // RP-01.1: the session summary belongs only to its own system message.
     const headerLength = rows.length;
     (Array.isArray(segMessages) ? segMessages : []).forEach((m) => {
       if (!m || (m.role !== 'user' && m.role !== 'assistant')) return;
@@ -12203,20 +12196,9 @@ const Chat = {
     });
     if (rows.length === headerLength) return null;
     return {
-      _summaryPrefix: summary ? rows.slice(2, headerLength).join('\n') + '\n' : '',
       role: 'assistant',
       content: rows.join('\n')
     };
-  },
-
-  _getLatestSessionSummaryText(session) {
-    const s = session && typeof session === 'object' ? session : null;
-    if (!s) return '';
-    const history = Array.isArray(s.memoryEnhanceHistory) ? s.memoryEnhanceHistory : [];
-    const enabled = history.filter((e) => e && e.enabled !== false && String(e.text || '').trim());
-    if (!enabled.length) return '';
-    enabled.sort((a, b) => Number(a.userRoundFrom || 0) - Number(b.userRoundFrom || 0));
-    return enabled.map((e) => String(e.text || '').trim()).join('\n');
   },
 
   _isDynamicMergedHistoryAssistantMessage(m) {
@@ -12558,7 +12540,6 @@ const Chat = {
       skipPending
     );
     const includeOnlineUserTime = this._isTimeAwarenessEnabled();
-    const sessionSummaryText = this._getLatestSessionSummaryText(session || this.currentSession || null);
     const hasCrossMode = list.length
       ? list.some((m) => this._normalizeMsgModeForApi(m) !== currentMode)
       : false;
@@ -12586,8 +12567,7 @@ const Chat = {
           seg.mode,
           userDisplayName,
           characterNameOf,
-          includeOnlineUserTime,
-          sessionSummaryText
+          includeOnlineUserTime
         );
         if (merged) currentPacked.push(merged);
       });
