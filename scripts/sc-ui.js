@@ -69,6 +69,7 @@ const SCUI = {
         Chat._toast('通讯设置已保存');
       }catch(e){alert(e.message);}
     };
+    box.querySelector('#sc-context-open').textContent+=SCContext.reminder(session);
     box.querySelector('#sc-context-open').onclick=()=>SCContext.open(session.id);
     box.querySelector('#sc-prompt-view').onclick=()=>this.modal('实际发送内容','<p>仅此页面运行期间记录，不包含请求密钥。模型仍可能有服务商自己的规则。</p><pre></pre>',d=>{d.querySelector('pre').textContent=JSON.stringify(typeof SCChat==='undefined'?[]:SCChat.requests.get(session.id)||[],null,2);});
     box.querySelector('#sc-audit-view').onclick=()=>typeof SCChat!=='undefined'&&SCChat.showAudit(session.id);

@@ -156,11 +156,38 @@ const run=vm.runInThisContext('(async (window, localStorage)=>{'+source+'\n'+`
       return {choices:[{message:{content:calls===1?JSON.stringify({stage:'海边旅行',facts:['喜欢海鲜','喜欢海鲜']}):'bad response'}}]};
     }};
     const result=await SCContext.extract(groups[0]);
-    if(result.facts.length!==1||layered.layers.core.includes('喜欢海鲜'))throw Error('automatic write');
+    if(result.facts.length!==1||layered.layers.items.some(f=>f.text==='喜欢海鲜'))throw Error('automatic write');
     await SCContext.extract(groups[0]).then(()=>{throw Error('accepted invalid response')},()=>{});
     const cfg={...layered.layers,budget:24000,stages:groups.map((g,i)=>({id:g.id,sources:g.sources,text:'阶段内容'+i}))};
     const sample=SCContext.selectMemory(all,cfg,'');
     if(sample.stats.stages!==3||sample.content.includes('阶段内容9')||sample.content.includes('阶段内容5')||!sample.content.includes('阶段内容8'))throw Error('decay and recent exclusion');
+    const migrated=SCContext.normalize({layers:{enabled:true,core:'订婚日期\\n手工编辑',stages:cfg.stages}});
+    if(migrated.layers.items.map(x=>x.text).join('|')!=='订婚日期|手工编辑'||migrated.layers.items.some(x=>x.priority!=='P0'))throw Error('legacy core');
+    if(JSON.stringify(SCContext.normalize(JSON.parse(JSON.stringify(migrated))))!==JSON.stringify(migrated))throw Error('roundtrip');
+    const cards=[{text:'刺绣卫衣',priority:'P2'},{text:'常用称呼',priority:'P1'},{text:'订婚日期',priority:'P0'},{text:'不应发送',enabled:false,priority:'P0'}];
+    const levels=SCContext.normalize({layers:{enabled:true,items:cards}}).layers;
+    const noMatch=SCContext.selectMemory([],levels,'散步'),match=SCContext.selectMemory([],levels,'卫衣');
+    if(noMatch.content.includes('刺绣')||match.content.includes('不应发送')||!match.content.includes('刺绣')||match.content.indexOf('订婚')>match.content.indexOf('常用'))throw Error('priorities');
+    if(SCContext.selectMemory([],{...levels,recall:0},'卫衣').content.includes('刺绣'))throw Error('recall switch');
+    if(!SCContext.selectMemory([],{...levels,budget:1},'').stats.urgent)throw Error('P0 budget');
+    const cache=Object.fromEntries(groups.map(g=>[g.id,{stage:'已生成',facts:[]}]));
+    const added=Array.from({length:10},(_,i)=>({text:'增量'+i,userRoundFrom:i+96,userRoundTo:i+96}));
+    for(const n of [0,1,5,9,10]){
+      const future=all.concat(added.slice(0,n));
+      for(const plan of [SCContext.batches(future,cfg.stages),SCContext.batches(future,[],cache)]){
+        const report=SCContext.maintenance(plan);
+        if(report.pending!==n||report.ready!==(n===10)||plan[9].id!==groups[9].id||report.total!==95+n)throw Error('boundary '+n);
+        if(n&&plan[10].sources.length!==n)throw Error('re-sent sources');
+      }
+    }
+    const edited=all.map((e,i)=>i===2?{...e,text:'更新'}:e);
+    if(SCContext.maintenance(SCContext.batches(edited,cfg.stages,cache)).pending!==10)throw Error('invalidation');
+    const previous=SCAuxAPI.request;
+    SCAuxAPI.request=async()=>({choices:[{message:{content:JSON.stringify({stage:'阶段',facts:cards.slice(0,3)})}}]});
+    const levelsOut=await SCContext.extract(groups[0]);
+    if(levelsOut.facts.map(f=>f.priority).join()!=='P2,P1,P0')throw Error('AI classification');
+    SCAuxAPI.request=previous;
+    console.log('RP-02.1 PASS: migration, levels, budget warning, batches 95/96/100/104/105, invalidation, AI levels');
     all[81].enabled=false;
     if(SCContext.selectMemory(all,cfg,'').content.includes('阶段内容8'))throw Error('stale');
     all[81].enabled=true;all[81].text='更正';

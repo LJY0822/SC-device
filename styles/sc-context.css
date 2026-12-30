@@ -55,3 +55,12 @@
 #sc-rp01 [data-ai] button{background:#293d36;margin:3px 4px 3px 0;white-space:normal}
 #sc-rp01 [data-review] details{margin:5px 0;padding:6px;background:#10181d;border-radius:6px}
 #sc-rp01 [data-review] pre{max-height:160px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+#sc-rp01 .rp-maintain{white-space:pre-line;line-height:1.9;border-radius:8px;padding:12px;background:#213330;color:var(--ink);font-size:13px}
+#sc-rp01 .rp-maintain strong{color:var(--accent);font-size:15px}
+#sc-rp01 .rp-maintain p{margin:5px 0}
+#sc-rp01 .rp-fact{margin:10px 0;padding:8px 10px;border:1px solid var(--line);border-radius:9px}
+#sc-rp01 .rp-fact .rp-out{padding:0;border:0}
+#sc-rp01 .rp-fact button{font-size:12px;color:var(--soft);min-height:32px}
+#sc-rp01 .rp-fact [data-status]{margin-left:auto}
+#sc-rp01 .rp-fact input{flex:none}
+#sc-rp01 [data-review] small{display:block;margin-top:10px}
