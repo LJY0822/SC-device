@@ -76,7 +76,7 @@ const SCChat = {
         const idx=messages.findLastIndex(m=>m.role==='user');if(idx>=0)messages[idx].content=round.userContentParts;
       }
       messages.splice(1,0,{role:'system',content:`${this.rules.actor}\n当前角色：${actor.name}\n群成员：${(session.participantCharacterNames||[]).join('、')}\n${this.rules.money}`});
-      const summary=Chat._buildSessionMemorySummarySystemForApi(session);if(summary)messages.splice(1,0,SCContext.system('summary',summary));
+      const summary=SCContext.memory(session,plan,round.userMessage);if(summary)messages.splice(1,0,SCContext.system('summary',summary));
       messages.splice(1,0,SCContext.system('proactive',await this.proactivePrompt(session,actor.id)));
       if(round.pat)messages.splice(1,0,{role:'system',content:'用户刚刚拍了拍你。请按当前角色人设和近期对话，自然地主动开启一个话题。立即在本轮聊天中发言，无需定时，也不要只描述被拍的动作。'});
       const actorSession={...session,participantCharacterIds:[actor.id],participantCharacterNames:[actor.name]};

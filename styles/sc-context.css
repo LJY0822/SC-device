@@ -48,3 +48,10 @@
 #sc-rp01 .rp-source input{flex:none;margin:0 0 0 5px}
 #sc-rp01 summary span{font-variant-numeric:tabular-nums}
 #sc-rp01 summary::-webkit-details-marker{display:none}
+#sc-rp01 [data-layers]{margin:10px 0;border:1px solid var(--line);padding:8px 12px;border-radius:10px;background:#172125}
+#sc-rp01 [data-layers] summary span{margin-left:auto;color:var(--accent)}
+#sc-rp01 [data-layers] textarea{display:block;box-sizing:border-box;width:100%;resize:vertical;font:15px/1.5 system-ui;background:#10181d;color:var(--ink);margin:6px 0 12px;border:1px solid var(--line);border-radius:6px;padding:8px}
+#sc-rp01 .rp-layer-report{color:var(--accent)}
+#sc-rp01 [data-ai] button{background:#293d36;margin:3px 4px 3px 0;white-space:normal}
+#sc-rp01 [data-review] details{margin:5px 0;padding:6px;background:#10181d;border-radius:6px}
+#sc-rp01 [data-review] pre{max-height:160px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
