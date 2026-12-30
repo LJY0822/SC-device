@@ -443,7 +443,14 @@ const SessionMemory = {
           <div class="yd-sm-range-scroll" id="yd-sm-range-scroll">
             <div id="yd-sm-range-list" class="yd-sm-range-list"></div>
           </div>
-          <div class="yd-session-memory-range-fields yd-session-memory-range-fields--echo" id="yd-session-memory-range-selection">${this._escape(`${selectionPrefix}：第 ? 轮到第 ? 轮`)}</div>
+          <div class="yd-session-memory-range-fields yd-session-memory-range-fields--echo" id="yd-session-memory-range-selection">
+            <span>${this._escape(selectionPrefix)}：</span>
+            <span class="yd-sm-range-pair">第
+              <input class="yd-session-memory-range-input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="?" aria-label="起始轮次">
+              轮到第
+              <input class="yd-session-memory-range-input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="?" aria-label="结束轮次">
+              轮</span>
+          </div>
           ${isMoments ? '<p id="sc-moments-status" role="status"></p>' : ''}
           <div class="${footerClass}" id="yd-session-memory-range-footer">
             ${footerInner}
@@ -521,72 +528,82 @@ const SessionMemory = {
     let selTo = null;
     let debounceTimer = null;
 
-    const syncDots = () => {
-      if (!listEl || selFrom == null || selTo == null) return;
-      const lo = Math.min(selFrom, selTo);
-      const hi = Math.max(selFrom, selTo);
-      listEl.querySelectorAll('.yd-sm-range-dot').forEach((dot) => {
-        const rk = Math.floor(Number(dot.getAttribute('data-round')));
-        dot.classList.toggle('yd-sm-range-dot--on', rk >= lo && rk <= hi);
-      });
-    };
+    const [fromInput, toInput] = selectionEl.querySelectorAll('input');
+    const scrollEl = overlay.querySelector('#yd-sm-range-scroll');
+    const rowsByRound = new Map();
+    for (const row of listEl.children) {
+      if (row.dataset.round) rowsByRound.set(Number(row.dataset.round), row);
+    }
 
-    const updateSelectionLine = () => {
-      if (!selectionEl) return;
-      if (selFrom != null && selTo != null) {
-        const lo = Math.min(selFrom, selTo);
-        const hi = Math.max(selFrom, selTo);
-        selectionEl.textContent = `${selectionPrefix}：第 ${lo} 轮到第 ${hi} 轮`;
-      } else {
-        selectionEl.textContent = `${selectionPrefix}：第 ? 轮到第 ? 轮`;
+    const refreshRange = () => {
+      const read = (input) => /^\d+$/.test(input.value) ? Number(input.value) : NaN;
+      const fr = read(fromInput);
+      const tr = read(toInput);
+      const reversed = rowsByRound.has(fr) && rowsByRound.has(tr) && tr < fr;
+      const valid = rowsByRound.has(fr) && rowsByRound.has(tr) && !reversed;
+      fromInput.setAttribute('aria-invalid', String(!!fromInput.value && !rowsByRound.has(fr)));
+      toInput.setAttribute('aria-invalid', String(!!toInput.value && (!rowsByRound.has(tr) || reversed)));
+
+      // Only touch the old and new ranges, even in very long conversations.
+      if (selFrom != null) {
+        for (let k = selFrom; k <= selTo; k++) {
+          if (!valid || k < fr || k > tr) rowsByRound.get(k)?.firstElementChild.classList.remove('yd-sm-range-dot--on');
+        }
       }
-    };
-
-    const runPreview = async () => {
-      if (!charsEl || selFrom == null || selTo == null) {
-        charsEl.textContent = '原始字数：?字';
+      selFrom = valid ? fr : null;
+      selTo = valid ? tr : null;
+      clearTimeout(debounceTimer);
+      charsEl.textContent = '原始字数：?字';
+      if (!valid) {
+        if (reversed) charsEl.textContent = '结束轮不能小于起始轮';
+        else if (fromInput.value || toInput.value) charsEl.textContent = `请输入 1 至 ${totalUserRounds} 的轮次`;
         return;
       }
-      const fr = Math.min(selFrom, selTo);
-      const tr = Math.max(selFrom, selTo);
-      try {
-        if (typeof Chat !== 'undefined' && Chat.getSessionMemoryRangePreview) {
-          const r = await Chat.getSessionMemoryRangePreview(sid, fr, tr);
-          if (r.ok) {
-            charsEl.textContent = `原始字数：${r.charCountRaw}字`;
-          } else {
-            charsEl.textContent = '原始字数：?字';
-          }
-        }
-      } catch (e2) {
-        charsEl.textContent = '原始字数：?字';
+      for (let k = fr; k <= tr; k++) {
+        rowsByRound.get(k)?.firstElementChild.classList.add('yd-sm-range-dot--on');
       }
+      debounceTimer = setTimeout(async () => {
+        if (!overlay.isConnected) return;
+        try {
+          const r = await Chat.getSessionMemoryRangePreview(sid, fr, tr);
+          if (r.ok && fr === selFrom && tr === selTo) charsEl.textContent = `原始字数：${r.charCountRaw}字`;
+        } catch { /* Keep the placeholder when preview is unavailable. */ }
+      }, 120);
     };
 
-    const schedulePreview = () => {
-      clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => void runPreview(), 120);
-    };
+    for (const input of [fromInput, toInput]) {
+      input.disabled = !rowsByRound.size;
+      input.addEventListener('focus', () => input.select());
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing) input.blur();
+      });
+    }
+
+    let followStart = true;
+    fromInput.addEventListener('input', () => {
+      const k = Number(fromInput.value);
+      const row = /^\d+$/.test(fromInput.value) && rowsByRound.get(k);
+      if (followStart) toInput.value = row ? String(k) : '';
+      anchorRound = row ? k : null;
+      refreshRange();
+      if (row) {
+        // Scroll just the list without moving focus away from the soft keyboard.
+        scrollEl.scrollTop += row.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - scrollEl.clientTop;
+      }
+    });
+    toInput.addEventListener('input', () => {
+      followStart = !toInput.value;
+      anchorRound = followStart && rowsByRound.has(Number(fromInput.value)) ? Number(fromInput.value) : null;
+      refreshRange();
+    });
 
     const applyRoundPick = (k) => {
-      if (!Number.isFinite(k) || k < 1) return;
-      if (anchorRound == null) {
-        anchorRound = k;
-        selFrom = k;
-        selTo = k;
-        syncDots();
-        updateSelectionLine();
-        schedulePreview();
-        return;
-      }
-      const lo = Math.min(anchorRound, k);
-      const hi = Math.max(anchorRound, k);
-      anchorRound = null;
-      selFrom = lo;
-      selTo = hi;
-      syncDots();
-      updateSelectionLine();
-      schedulePreview();
+      if (!rowsByRound.has(k)) return;
+      followStart = anchorRound == null;
+      fromInput.value = String(Math.min(anchorRound ?? k, k));
+      toInput.value = String(Math.max(anchorRound ?? k, k));
+      anchorRound = followStart ? k : null;
+      refreshRange();
     };
 
     listEl?.addEventListener('click', (e) => {
