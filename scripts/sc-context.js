@@ -94,7 +94,7 @@ const SCContext = (() => {
     // Only migrate in memory. The original plan stays untouched until Save.
     const items=Array.isArray(raw?.items)?raw.items.map(factOf).filter(f=>typeof f.text==='string')
       :note('core').split('\n').filter(t=>t.trim()).map(text=>({text,priority:'P0',enabled:true}));
-    return {items,enabled:raw?.enabled===true,recent:pick('recent',5),recall:pick('recall',2),
+    return {items,coreAt:Number.isSafeInteger(raw?.coreAt)?raw.coreAt:0,enabled:raw?.enabled===true,recent:pick('recent',5),recall:pick('recall',2),
       budget:pick('budget',12000),stage:note('stage'),
       stages:Array.isArray(raw?.stages)?raw.stages.filter(s=>s&&typeof s.text==='string'&&Array.isArray(s.sources)&&s.sources.length):[]};
   }
@@ -187,10 +187,35 @@ const SCContext = (() => {
     layerStats.set(plan,result.stats);
     return result.content;
   }
+  // One clock per core list. Stage edits and review generation cannot advance it.
+  function coreChoice(before,after){
+    const a=JSON.parse(before?.plan||'null'),b=JSON.parse(after.plan||'null');
+    if(!before||(!a?.layers&&!b?.layers))return null;
+    const time=l=>Number.isSafeInteger(l?.coreAt)&&l.coreAt>0?l.coreAt:0;
+    const local=time(a?.layers),peer=time(b?.layers);
+    if(!local&&!peer)return null; // RP26 versus RP26: retain manual conflict resolution.
+    const winner=peer>local?b.layers:a.layers;
+    function combine(base){
+      const p=JSON.parse(base.plan||'null')||SCContext.normalize();
+      p.layers=p.layers||SCContext.normalize().layers;
+      delete p.layers.core;
+      p.layers.items=winner.items||[];
+      p.layers.coreAt=time(winner);
+      return {...base,plan:JSON.stringify(p)};
+    }
+    const left=combine(before),right=combine(after);
+    const same=before.review===after.review&&JSON.stringify(SCContext.normalize(JSON.parse(left.plan)))===JSON.stringify(SCContext.normalize(JSON.parse(right.plan)));
+    return {local:left,peer:right,same,incoming:peer>local};
+  }
+  function stampCore(saved,draft){
+    const previous=saved.layers.coreAt||0;
+    draft.layers.coreAt=JSON.stringify(saved.layers.items)===JSON.stringify(draft.layers.items)
+      ?previous:Math.max(Date.now(),previous+1);
+  }
   function clearLayers(sid){
     localStorage.removeItem(reviewKey(sid));
     const plan=load(sid);
-    if(localStorage.getItem(key(sid)))localStorage.setItem(key(sid),JSON.stringify({...plan,layers:layerConfig()}));
+    if(localStorage.getItem(key(sid)))localStorage.setItem(key(sid),JSON.stringify({...plan,layers:layerConfig({coreAt:Math.max(Date.now(),plan.layers.coreAt+1)})}));
   }
   function normalize(raw={}) {
     const keys = list => Array.isArray(list)?list.filter(k=>optional.includes(k)):[];
@@ -350,7 +375,7 @@ const SCContext = (() => {
     d.id='sc-rp01';
     d.setAttribute('aria-label','上下文编排');
     d.innerHTML=`
-      <header><button data-close aria-label="返回">‹</button><strong>上下文编排</strong><small>RP-02.1</small></header>
+      <header><button data-close aria-label="返回">‹</button><strong>上下文编排</strong><small>RP-02.3 · RP27</small></header>
       <main>
         <section class="rp-overview"><small>当前会话　/　下一轮</small><strong data-overview></strong></section>
         <div class="rp-tabs"><button data-default>SC 默认</button><button data-custom>自定义</button></div>
@@ -362,7 +387,7 @@ const SCContext = (() => {
             <section class="rp-maintain" data-maintain aria-live="polite"></section>
             <h3>核心记忆 <button data-add>＋ 新增条目</button></h3>
             <p>P0 每轮首先保留，适合纪念日和长期约定。P1 优先保留稳定偏好。P2 在本轮输入命中关键词时召回，关闭长期召回时也会停用。均受记忆预算限制。</p>
-            <p>旧版核心记忆按行保留为 P0，可逐条调整。修改后请保存方案。</p>
+            <p>同步按整份核心记忆最后修改时间覆盖。两端分别修改时，仅保留较新的列表。修改后请保存方案。</p>
             <div data-items></div>
             <label>阶段补充 · 手动常驻<textarea rows="4" maxlength="2200" data-layer="stage" placeholder="按时间记录关系变化、关键事件和未完成的安排"></textarea></label>
             <p>以上文字随方案保存在本机，独立于历史勾选。启用后会随对话发送，群聊中各角色均可读取。</p>
@@ -713,6 +738,7 @@ const SCContext = (() => {
         if(JSON.stringify(load(sid))!==JSON.stringify(saved)){
           $('[data-state]').textContent='方案已在别处更新，请重新打开后再编辑';return;
         }
+        stampCore(saved,draft);
         localStorage.setItem(key(sid),JSON.stringify(draft));
         saved=structuredClone(draft);
         render();
@@ -725,5 +751,5 @@ const SCContext = (() => {
     d.showModal();
     render();
   }
-  return {reminder,maintenance,batches,extract,memory,selectMemory,clearLayers,open,load,normalize,history,mark,system,arrange,record,preview,diagnostics};
+  return {coreChoice,stampCore,reminder,maintenance,batches,extract,memory,selectMemory,clearLayers,open,load,normalize,history,mark,system,arrange,record,preview,diagnostics};
 })();
