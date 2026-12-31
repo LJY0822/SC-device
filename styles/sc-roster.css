@@ -25,3 +25,15 @@ html[data-sc-mode] .sc-dialog .roster-generation-status[role="alert"]{border-col
 .roster-generation-actions{display:flex;gap:8px;flex-wrap:wrap}
 .roster-generation-actions button:disabled{opacity:.55;cursor:wait}
 @media(prefers-reduced-motion:no-preference){.roster-page{animation:roster-enter .16s ease-out}@keyframes roster-enter{from{opacity:.6;transform:translateY(3px)}to{opacity:1;transform:none}}}
+
+#terminal-feed-card[data-feed-category=duty]>h3{font-size:17px;margin:9px 0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.duty-list{border-left:1px solid var(--term-line);margin-left:5px;padding-left:10px}
+.duty-list button{position:relative;display:grid;grid-template-columns:auto 1fr;gap:4px 10px;width:100%;text-align:left;background:none;color:var(--term-ink);padding:8px;border:0;border-bottom:1px solid var(--term-soft);font:inherit;cursor:pointer;min-height:44px}
+.duty-list button:before{content:"";position:absolute;left:-14px;top:14px;width:7px;height:7px;border-radius:50%;background:var(--term-line)}
+.duty-list time,.duty-list small{color:var(--term-muted);font-size:11px}
+.duty-list time{font-variant-numeric:tabular-nums}
+.duty-list small{text-align:right}
+.duty-list strong{grid-area:2/1/3/3;font-size:13px;overflow-wrap:anywhere}
+.duty-list button[aria-current=time]{background:var(--term-soft);border-radius:5px;box-shadow:inset 3px 0 var(--term-accent)}
+.duty-list button[aria-current=time]:before{background:var(--term-accent)}
+.duty-list button[aria-current=time] small{color:var(--term-ink);font-weight:700}
