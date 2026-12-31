@@ -1,0 +1,25 @@
+#page-projects,.pp-dialog {background:var(--ui-bg,#f4f5f1);color:var(--ui-ink,#222)}
+#page-projects .yd-page-header {display:flex;justify-content:space-between;align-items:center;padding:8px 16px}
+#page-projects main {width:min(100%,580px);box-sizing:border-box;margin:auto;min-height:0;flex:1;overflow:auto;padding:16px 16px calc(60px + env(safe-area-inset-bottom))}
+:is(#page-projects,.pp-dialog) h2 {font-size:17px;margin:0}
+#page-projects h3 {font-size:15px;margin:20px 0 10px}
+#page-projects small {font-size:11px;letter-spacing:.04em;opacity:.76}
+#page-projects :is(details,.pp-controls),.pp-dialog {background:var(--ui-card,#fff);border:1px solid var(--ui-line,#aaa);border-radius:8px;margin:10px 0}
+#page-projects :is(summary,section){padding:13px;overflow-wrap:anywhere}
+#page-projects summary {cursor:pointer}
+#page-projects summary :is(span,strong){display:block;margin-top:5px}
+#page-projects :is(summary span,p,blockquote){font-size:14px;line-height:1.55;white-space:pre-wrap}
+#page-projects blockquote{margin:12px 0;border-left:3px solid var(--ui-accent,#65704e);padding-left:10px}
+#page-projects label {display:flex;align-items:center;justify-content:space-between;min-height:40px}
+#page-projects input[role=switch] {appearance:none;width:42px;height:24px;border-radius:20px;background:#8e938b;cursor:pointer;padding:0;border:none}
+#page-projects input[role=switch]::before {content:'';display:block;margin:3px;width:18px;height:18px;border-radius:50%;background:white}
+#page-projects input[role=switch]:checked {background:var(--ui-accent,#626d49)}
+#page-projects input[role=switch]:checked::before {transform:translateX(18px)}
+:is(#page-projects,.pp-dialog) footer {display:flex;flex-wrap:wrap;gap:7px}
+:is(#page-projects,.pp-dialog) :is(button,select),.pp-dialog :is(input:not([type=checkbox]),textarea) {box-sizing:border-box;border-radius:6px;min-height:38px;background:var(--ui-card,#fff);color:inherit;border:1px solid var(--ui-line,#aaa);padding:7px 10px}
+:is(#page-projects,.pp-dialog) select,.pp-dialog :is(input:not([type=checkbox]),textarea){width:100%;font-size:16px;margin-top:6px}
+#page-projects footer button:first-child,.pp-dialog footer button:last-child {background:var(--ui-accent,#626d49);color:white}
+dialog.pp-dialog{margin:auto;width:min(90vw,440px);max-height:80dvh;padding:18px;box-sizing:border-box;overflow:auto}
+.pp-dialog::backdrop{background:#0007}
+.pp-dialog label{display:block;font-size:14px;margin-top:12px}
+.pp-dialog footer{position:sticky;bottom:0;background:var(--ui-card,#fff);padding:6px 0}

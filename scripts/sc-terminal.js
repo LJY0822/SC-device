@@ -3,7 +3,7 @@ const SCTerminal = {
   panel: 'home', category: 'menu', index: 0, paused: false, feedPointerId: null, renderId: 0, unreadMode:'all',
   groups: [
     ['COMMUNICATION', '通讯', [['chat','聊天','COMMS','chat'],['character','角色','PERSONNEL','people'],['moments','朋友圈','SOCIAL','people'],['forum','论坛','FORUM','forum']]],
-    ['OPERATIONS', '日常与任务', [['timer','定时','SCHEDULED OPS','timer'],['calendar','查日程','DUTY ROSTER','calendar']]],
+    ['OPERATIONS', '日常与任务', [['timer','定时','SCHEDULED OPS','timer'],['calendar','勤务日程','DUTY ROSTER','calendar'],['projects','个人事项','PERSONAL PROJECTS','projects']]],
     ['MEDIA', '媒体', [['album','相册','ALBUM','image'],['mis-records','生图记录','IMAGE LOG','images']]],
     ['PERSONNEL & INTEL', '人员与情报', [['worldbook','世界书','WORLD BOOK','book'],['mask','我的面具','MY PERSONA','mask'],['card-assistant','制卡助手','CARD BUILDER','card'],['regex','正则','REGEX','code']]],
     ['GAMES', '游戏', [['games','游戏目录','RECREATION','code'],['naval','海上对弈','NAVAL GRID','code'],['holdem','德州扑克','TEXAS HOLD EM','card'],['gomoku','五子棋','GOMOKU','code'],['mastermind','代码破解','MASTERMIND','code'],['miner','双人黄金矿工','GOLD MINER','code']]],
@@ -14,6 +14,7 @@ const SCTerminal = {
     chat:'<rect x="3" y="3" width="18" height="14" rx="4"/><path d="m8 17-2 4v-4M8 10h.01M12 10h.01M16 10h.01"/>',
     people:'<circle cx="10" cy="7" r="4"/><path d="M2 21v-2a8 8 0 0 1 16 0v2ZM17 4a4 4 0 0 1 0 8M20 15a7 7 0 0 1 2 6"/>',
     forum:'<path d="M5 3h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-8l-5 3v-3H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM7 8h10M7 12h7"/>',
+    projects:'<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h4"/>',
     calendar:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 2v6M17 2v6M3 11h18M7 15h1M12 15h1M17 15h1M7 18h1M12 18h1"/>',
     timer:'<path d="M3 19V6a2 2 0 0 1 2-2h13M7 2v5M16 2v5M3 10h10"/><circle cx="16" cy="16" r="6"/><path d="M16 12v4l3 2"/>',
     book:'<path d="M12 5C8 2 5 2 2 3v16c3-1 6-1 10 2 4-3 7-3 10-2V3c-3-1-6-1-10 2v16"/>',
@@ -189,6 +190,7 @@ const SCTerminal = {
     if(id==='games'){SCRecreation.directory();return;}
     if(['holdem','gomoku','mastermind','miner'].includes(id)){SCRecreation.select(id);return;}
     if(id==='naval'){SCRecreation.select('naval');return;}
+    if(id==='projects'){void ProjectPage.open();return;}
     if(id==='calendar'){void RosterPage.open();return;}
     const icon=CONFIG.DEFAULT_ICONS.find(i=>i.id===id);
     if(icon)Homescreen.openIconTarget(icon);

@@ -27,7 +27,7 @@ const SCSync = {
   _busy: false,
   SOCIAL_SEED:'__sc_sync_social_seed_v2',
   apiKeyNames(){const keys=typeof CONFIG!=='undefined'?CONFIG.STORAGE_KEYS:{};return [...new Set([...Object.entries(keys||{}).filter(([name])=>/^(API_|IMAGE_GEN_|CURRENT_API_CONFIG$|CURRENT_IMAGE_GEN_CONFIG$|BASE_URL$|CHAT_ROUNDS$|CHAT_AUTO_VISION$|AUX_API_|VOICE_)/.test(name)).map(([,value])=>value),'api_key','base_url','api_model','api_config_presets','sc_aux_api_v1','sc_aux_api_profiles_v1','image_gen_base_url','image_gen_api_key','image_gen_model','image_gen_config_presets'])];},
-  sharedKv(key){return typeof key==='string'&&(/^(forum_|moments_|sc_terminal_role_v1_|sc_game_chat_deleted_|sc_roster_v1_)/.test(key)||key==='sc_terminal_news_forum_id_v1'||/^sc_terminal_daily_v1_\d{4}-\d{2}-\d{2}$/.test(key));},
+  sharedKv(key){return typeof key==='string'&&(/^(sc_projects_v1_|forum_|moments_|sc_terminal_role_v1_|sc_game_chat_deleted_|sc_roster_v1_)/.test(key)||key==='sc_terminal_news_forum_id_v1'||/^sc_terminal_daily_v1_\d{4}-\d{2}-\d{2}$/.test(key));},
   // Plans and review drafts have no reliable modification timestamp.
   memoryKeys(id){return ['sc_context_v1_'+id,'sc_rp02_review_'+id];},
   readMemory(id){
@@ -141,7 +141,8 @@ const SCSync = {
     let rows;
     if(Storage.db?.transaction){const keys=(await this._allKeys('kv')).filter(key=>this.sharedKv(key));rows=(await Promise.all(keys.map(key=>Storage.dbGet('kv',key)))).filter(Boolean);}else rows=(await Storage.dbGetAll('kv')||[]).filter(r=>this.sharedKv(r.key));
     const latest=rows.filter(r=>r.key.startsWith('sc_terminal_daily_v1_')).sort((a,b)=>b.key.localeCompare(a.key))[0]?.key;
-    const kv=rows.filter(r=>(!r.key.startsWith('sc_terminal_daily_v1_')||r.key===latest)&&(!r.key.startsWith('sc_roster_v1_')||Number(r._syncAt||r.updatedAt||0)>since)).map(r=>({key:r.key,value:r.value,modifiedAt:Number(r._syncAt||r.updatedAt)||0}));
+    const projectsSince=await this._worldbookSince(since);
+    const kv=rows.filter(r=>!r.key.startsWith('sc_projects_v1_') || Number(r._syncAt||0)>projectsSince).filter(r=>(!r.key.startsWith('sc_terminal_daily_v1_')||r.key===latest)&&(!r.key.startsWith('sc_roster_v1_')||Number(r._syncAt||r.updatedAt||0)>since)).map(r=>({key:r.key,value:r.value,modifiedAt:Number(r._syncAt||r.updatedAt)||0}));
     if (typeof WorldbookStore !== 'undefined') {
       const patch = await WorldbookStore.delta(await this._worldbookSince(since));
       if (patch) kv.push(patch);
@@ -186,6 +187,10 @@ const SCSync = {
         continue;
       }
       if (!row || !this.sharedKv(row.key)) continue;
+      if(row.key.startsWith('sc_projects_v1_')){
+        if(await SCProjects.merge(row)) changed++;
+        continue;
+      }
       const prior = await Storage.dbGet('kv', row.key);
       if (!prior || Number(row.modifiedAt || 0) >= Number(prior._syncAt || prior.updatedAt || 0)) {
         await Storage.dbPut('kv', {key: row.key, value: row.value, _syncAt: Number(row.modifiedAt) || 0}, {syncImport: true});

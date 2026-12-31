@@ -135,6 +135,13 @@ const SCChat = {
     return `【当前主动消息区】\n${enabled?'本会话开启主动消息，可按原消息协议安排或取消未来计划。':'本会话关闭主动消息，不得安排新计划。'}\n默认延迟 ${cfg.proactiveMin}–${cfg.proactiveMax} 分钟；勿扰 ${cfg.dndStart}:00–${cfg.dndEnd}:00。\n当前计划：${JSON.stringify(plans.map(r=>({时间:new Date(r.dueAt).toLocaleString(),正文:r.body})))}`;
   },
   async prepare(messages,session,actor,plan) {
+    if(typeof SCProjects!=='undefined')try{
+      plan.projectsEnabled=await SCProjects.enabled(session.id);
+      if(plan.projectsEnabled){
+        const block=await SCProjects.context(session,actor,messages);
+        if(block)messages.splice(1,0,SCContext.system('projects',block));
+      }
+    }catch(error){console.warn('个人事项暂不可用，继续聊天',error);}
     if(typeof SCRoster!=='undefined')try{const context=await SCRoster.chatContext(session,actor?[actor.id]:null);if(context)messages.splice(1,0,SCContext.system('roster',context));}catch(error){console.warn('日程情境暂不可用，继续聊天',error);}
     messages.splice(1,0,{role:'system',content:this.rules.money});
     if(session.scInspectionMode && session.scInspectionMode!=='off') messages.splice(1,0,{role:'system',content:this.rules.inspect+(!actor && (session.participantCharacterIds||[]).length>1?' 群聊申请须注明申请者：[系统|角色名]查岗。':'')});
