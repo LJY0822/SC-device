@@ -28,6 +28,114 @@ const SCSync = {
   SOCIAL_SEED:'__sc_sync_social_seed_v2',
   apiKeyNames(){const keys=typeof CONFIG!=='undefined'?CONFIG.STORAGE_KEYS:{};return [...new Set([...Object.entries(keys||{}).filter(([name])=>/^(API_|IMAGE_GEN_|CURRENT_API_CONFIG$|CURRENT_IMAGE_GEN_CONFIG$|BASE_URL$|CHAT_ROUNDS$|CHAT_AUTO_VISION$|AUX_API_|VOICE_)/.test(name)).map(([,value])=>value),'api_key','base_url','api_model','api_config_presets','sc_aux_api_v1','sc_aux_api_profiles_v1','image_gen_base_url','image_gen_api_key','image_gen_model','image_gen_config_presets'])];},
   sharedKv(key){return typeof key==='string'&&(/^(forum_|moments_|sc_terminal_role_v1_|sc_game_chat_deleted_|sc_roster_v1_)/.test(key)||key==='sc_terminal_news_forum_id_v1'||/^sc_terminal_daily_v1_\d{4}-\d{2}-\d{2}$/.test(key));},
+  // Plans and review drafts have no reliable modification timestamp.
+  memoryKeys(id){return ['sc_context_v1_'+id,'sc_rp02_review_'+id];},
+  readMemory(id){
+    if(typeof localStorage==='undefined')return null;
+    const [plan,review]=this.memoryKeys(id).map(k=>localStorage.getItem(k));
+    return plan===null&&review===null?null:{id,plan,review};
+  },
+  checkMemory(m){
+    const invalid=()=>{throw Error('分层记忆数据损坏，请在原设备检查后重新导出');};
+    if(!m||typeof m.id!=='string'||!m.id.trim()||(m.plan===null&&m.review===null))invalid();
+    const obj=x=>x&&typeof x==='object'&&!Array.isArray(x);
+    for(const k of ['plan','review']){
+      if(m[k]===null)continue;
+      if(typeof m[k]!=='string')invalid();
+      let v;try{v=JSON.parse(m[k]);}catch{invalid();}
+      if(!obj(v))invalid();
+      if(k==='plan'){
+        const l=v.layers;
+        if(!Array.isArray(v.order)||!Array.isArray(v.off))invalid();
+        if(l!=null&&(!obj(l)||(l.items!=null&&(!Array.isArray(l.items)||l.items.some(x=>typeof x?.text!=='string')))||
+          (l.stages!=null&&(!Array.isArray(l.stages)||l.stages.some(x=>typeof x?.text!=='string'||!Array.isArray(x.sources))))))invalid();
+      }else for(const [key,row] of Object.entries(v)){
+        let sources;try{sources=JSON.parse(key);}catch{invalid();}
+        if(!Array.isArray(sources)||!obj(row)||typeof row.stage!=='string'||!Array.isArray(row.facts)||
+          row.facts.some(f=>typeof f!=='string'&&typeof f?.text!=='string'))invalid();
+      }
+    }
+    return m;
+  },
+  memorySnapshot(sessions){
+    return (sessions||[]).map(s=>this.readMemory(s.id)).filter(Boolean).map(m=>this.checkMemory(m));
+  },
+  memoryFields:['memoryEnhanceHistory','memoryEnhanceEnabled','memoryEnhanceEveryRounds','memoryEnhanceHelperPrompt','memoryEnhanceLastSummaryAt'],
+  memorySource(s){
+    return Object.fromEntries(this.memoryFields.filter(k=>s?.[k]!==undefined).map(k=>[k,s[k]]));
+  },
+  withSource(s,source){
+    const copy={...s};
+    for(const k of this.memoryFields)delete copy[k];
+    return Object.assign(copy,this.memorySource(source));
+  },
+  writeMemory(id,m){
+    const [a,b]=this.memoryKeys(id);
+    for(const [key,value] of [[a,m?.plan],[b,m?.review]]){
+      if(value==null)localStorage.removeItem(key);else localStorage.setItem(key,value);
+    }
+  },
+  memoryLabel(m){
+    const layers=m?.plan?JSON.parse(m.plan).layers:null;
+    const items=layers?.items?.length??(layers?.core||'').split('\n').filter(Boolean).length;
+    return '核心 '+items+' 条，阶段 '+(layers?.stages?.length||0)+' 组，审核记录 '+Object.keys(JSON.parse(m?.review||'{}')).length+' 组';
+  },
+  async planMemory(pkg,decoded){
+    if(pkg.memory===undefined)return [];
+    if(!Array.isArray(pkg.memory))throw Error('分层记忆列表格式错误');
+    const sessions=new Map((decoded.sessions||[]).map(s=>[s.id,s]));
+    if(sessions.size!==(decoded.sessions||[]).length)throw Error('同步包中有重复会话');
+    const seen=new Set(),plans=[];
+    const tombs=[...await this._tombstones(),...(pkg.tombstones||[])];
+    for(const entry of pkg.memory){
+      const {id,plan,review}=this.checkMemory(entry);
+      if(!sessions.has(id)||seen.has(id))throw Error('分层记忆缺少唯一的关联会话');
+      seen.add(id);
+      const row=sessions.get(id),cur=await Storage.dbGet('sessions',id);
+      if(tombs.some(t=>t.store==='sessions'&&t.id===id&&Number(t.deletedAt)>=this._revision('sessions',row)))continue;
+      const before=this.readMemory(id),after={id,plan,review};
+      const prior=this.memorySource(cur),source=this.memorySource(row);
+      const sameSource=JSON.stringify(prior)===JSON.stringify(source);
+      const samePlan=JSON.stringify(before)===JSON.stringify(after);
+      if(samePlan&&sameSource)continue;
+      const conflict=(before&&!samePlan)||(cur&&!sameSource&&
+        (prior.memoryEnhanceHistory?.length||prior.memoryEnhanceEnabled===false||prior.memoryEnhanceHelperPrompt));
+      let accept=true;
+      const title=String(row.title||row.participantCharacterNames?.join('、')||id).slice(0,80);
+      if(conflict){
+        accept=confirm('「'+title+'」的记忆版本不同。\n本机：'+this.memoryLabel(before)+'，一级总结 '+(prior.memoryEnhanceHistory?.length||0)+' 条\n导入：'+this.memoryLabel(after)+'，一级总结 '+(source.memoryEnhanceHistory?.length||0)+' 条'+
+          '\n确定＝采用文件中的记忆方案、一级总结和草稿。取消＝保留本机记忆，继续合并其他数据。未采用的版本会另存于「增量同步」。');
+      }
+      plans.push({id,title,before,after,prior,source,accept,conflict:!!conflict});
+    }
+    return plans;
+  },
+  async archiveMemory(p){
+    const entry={id:p.id,title:p.title,at:Date.now(),memory:p.accept?p.before:p.after,source:p.accept?p.prior:p.source};
+    const key='__sc_memory_copy_v1_'+crypto.randomUUID();
+    await Storage.dbPut('kv',{key,value:entry},{syncImport:true});
+  },
+  async restoreMemory(){
+    const list=(await Storage.dbGetAll('kv')).filter(r=>r.key?.startsWith('__sc_memory_copy_v1_'))
+      .map(r=>r.value).sort((a,b)=>b.at-a.at);
+    if(!list.length){alert('暂无另存的记忆版本。');return;}
+    const choice=prompt('输入要恢复的版本编号。当前记忆会先另存。\n'+list.map((r,i)=>
+      (i+1)+' · '+r.title+' · '+this._fmt(r.at)+' · '+this.memoryLabel(r.memory)).join('\n'));
+    const entry=list[Number(choice)-1];
+    if(!entry)return;
+    const {id,title,memory,source}=entry;
+    if(memory&&this.checkMemory(memory).id!==id)throw Error('记忆版本与会话不匹配');
+    const session=await Storage.dbGet('sessions',id);
+    if(!session)throw Error('本机没有对应会话');
+    if(!confirm('恢复「'+title+'」的分层记忆、一级总结和草稿？不改变聊天记录。'))return;
+    const before=this.readMemory(id);
+    await this.archiveMemory({id,title,before,prior:this.memorySource(session),accept:true});
+    try{
+      this.writeMemory(id,memory);
+      await Storage.dbPut('sessions',{...this.withSource(session,source),updatedAt:Date.now()});
+    }catch(e){this.writeMemory(id,null);this.writeMemory(id,before);throw e;}
+    location.reload();
+  },
   async settingsSnapshot(since=0){
     const local=[];if(typeof Storage.get==='function')for(const key of [...this.apiKeyNames(),'forum_forums','forum_current_forum_id']){const value=Storage.get(key);if(value!==null&&value!==undefined)local.push({key,value});}
     let rows;
@@ -118,16 +226,17 @@ const SCSync = {
   // 分块读取并按时间筛选：相册、音乐里是 Blob，整表 getAll 会把几百兆图片一次性读进内存
   async _pickChanged(name, since) {
     if (name === 'characters') since = await this._worldbookSince(since);
+    const include=r=>r&&(seed||this._time(r)>since||(name==='sessions'&&this.readMemory(r.id)));
     const seed=['threads','moments'].includes(name)&&!await Storage.kvGet(this.SOCIAL_SEED);
     const tx=Storage.db.transaction(name,'readonly'),store=tx.objectStore(name);
-    if(typeof store.openCursor==='function')return new Promise((resolve,reject)=>{const picked=[],request=store.openCursor();request.onerror=()=>reject(request.error);request.onsuccess=()=>{const cursor=request.result;if(!cursor){resolve(picked);return;}const row=cursor.value;if(row&&(seed||this._time(row)>since))picked.push(row);cursor.continue();};});
+    if(typeof store.openCursor==='function')return new Promise((resolve,reject)=>{const picked=[],request=store.openCursor();request.onerror=()=>reject(request.error);request.onsuccess=()=>{const cursor=request.result;if(!cursor){resolve(picked);return;}const row=cursor.value;if(include(row))picked.push(row);cursor.continue();};});
     const keys = await this._allKeys(name);
     const picked = [];
     const CHUNK = 40;
     for (let i = 0; i < keys.length; i += CHUNK) {
       const slice = keys.slice(i, i + CHUNK);
       const rows = await Promise.all(slice.map((k) => Storage.dbGet(name, k)));
-      for (const r of rows) if (r && (seed||this._time(r) > since)) picked.push(r);
+      for (const r of rows) if (include(r)) picked.push(r);
     }
     return picked;
   },
@@ -191,6 +300,10 @@ const SCSync = {
     const result = { since, firstTime: since === 0, counts: {}, total: 0, tombstones: 0 };
     for (const name of this.STORES) {
       const rows = await this._pickChanged(name, since);
+      if(name==='sessions'){
+        result.memory=this.memorySnapshot(rows).length;
+        result.total+=result.memory;
+      }
       if (rows.length) { result.counts[name] = rows.length; result.total += rows.length; }
     }
     const settings=await this.settingsSnapshot(since);const count=settings.local.length+settings.kv.length;if(count){result.counts.settings=count;result.total+=count;}
@@ -219,6 +332,7 @@ const SCSync = {
       version: 1,
       scVersion: 1,
       exportMode: 'delta',
+      memory:this.memorySnapshot(data.sessions),
       exportedAt: new Date(now).toISOString(),
       deviceId: await this.deviceId(),
       cursor: now,
@@ -251,7 +365,7 @@ const SCSync = {
         await Storage.kvSet(this.SOCIAL_SEED,true);
         await Storage.kvSet(this.KV.LAST_EXPORT, delta.cursor);
         const count = Object.values(delta.data).reduce((s, arr) => s + arr.length, 0)+(delta.settings?.local?.length||0)+(delta.settings?.kv?.length||0);
-        return { count, tombstones: delta.tombstones.length, bytes: (gzip || blob).size };
+        return { count:count+delta.memory.length, memory:delta.memory.length, tombstones: delta.tombstones.length, bytes: (gzip || blob).size };
       } finally {
         Storage._hideExportWait();
       }
@@ -267,7 +381,7 @@ const SCSync = {
   },
 
   // 单表单事务批量合并，避免 3 万多条逐条开事务导致卡死
-  async _mergeStore(name, rows, now) {
+  async _mergeStore(name, rows, now, plans=[], attached=new Set()) {
     if (!Array.isArray(rows) || !rows.length) return { added: 0, updated: 0 };
     const all = await Storage.dbGetAll(name);
     const local = new Map((all || []).map((r) => [r.id, r]));
@@ -280,8 +394,14 @@ const SCSync = {
       const revision = this._revision(name, row);
       if (deletions.has(row.id) && Number(deletions.get(row.id)) >= revision) continue;
       const cur = local.get(row.id);
-      if (cur && revision <= this._revision(name, cur)) continue;
-      const incoming = { ...row, _syncAt: now };
+      const choice=name==='sessions'&&plans.find(p=>p.id===row.id);
+      const useLocal=cur&&revision<=this._revision(name,cur);
+      if(useLocal&&!choice?.accept)continue;
+      // Attached sessions are already forwarded every time. Do not make their
+      // unrelated settings appear newer just because memory crossed devices.
+      const selected=useLocal?cur:row;
+      let incoming=name==='sessions'&&attached.has(row.id)?{...selected}:{...selected,_syncAt:now};
+      if(choice)incoming=this.withSource(incoming,choice.accept?choice.source:choice.prior);
       if (name === 'characters') incoming.updatedAt = revision;
       puts.push(incoming);
       if (cur) updated++;
@@ -312,9 +432,29 @@ const SCSync = {
     const decoded = SCBackup.decode(pkg.data);
     const result = { added: 0, updated: 0, removed: 0, byStore: {} };
 
-    for (const [name, rows] of Object.entries(decoded)) {
+    const plans=await this.planMemory(pkg,decoded);
+    const attached=new Set((pkg.memory||[]).map(m=>m.id));
+    result.memory={received:pkg.memory?.length||0,applied:plans.filter(p=>p.accept).length,kept:plans.filter(p=>!p.accept).length};
+    for(const p of plans)if(p.conflict)await this.archiveMemory(p);
+    // Apply sessions first. Roll back both keys on quota or IDB failure.
+    const entries=Object.entries(decoded).sort(([a],[b])=>Number(b==='sessions')-Number(a==='sessions'));
+    for (const [name, rows] of entries) {
       if (!this.STORES.includes(name)) continue;
-      const r = await this._mergeStore(name, rows, now);
+      const written=[];
+      let r;
+      try{
+        if(name==='sessions')for(const p of plans){
+          if(!p.accept)continue;
+          if(JSON.stringify(this.readMemory(p.id))!==JSON.stringify(p.before))throw Error('导入期间记忆已更改，请重新导入');
+          written.push(p);
+          this.writeMemory(p.id,p.after);
+        }
+        r=await this._mergeStore(name,rows,now,plans,attached);
+      }catch(e){
+        for(const p of written.reverse())this.writeMemory(p.id,null);
+        for(const p of written)this.writeMemory(p.id,p.before);
+        throw e;
+      }
       if (r.added || r.updated) {
         result.byStore[name] = r;
         result.added += r.added;
@@ -355,6 +495,11 @@ const SCSync = {
     return result;
   },
 
+  memoryReport(result){
+    const m=result.memory;
+    return m?.received?'分层记忆：收到 '+m.received+' 个会话，采用 '+m.applied+'，保留本机 '+m.kept+'，一致或已删除 '+(m.received-m.applied-m.kept)+'。':'此包未携带分层记忆。如需迁移，请在原设备更新到 RP26 后重新导出。';
+  },
+
   async importFile(file) {
     if (!file) return null;
     if (this._busy) throw new Error('同步操作正在进行');
@@ -367,7 +512,9 @@ const SCSync = {
       } catch (e) {
         throw new Error('文件不是有效 JSON，可能已损坏');
       }
-      return await this.applyDelta(pkg);
+      const result=await this.applyDelta(pkg);
+      alert(this.memoryReport(result));
+      return result;
     } finally {
       this._busy = false;
     }
@@ -414,16 +561,18 @@ const SCSync = {
           <div>本机标识：<b>${SCUI.escape(st.deviceId)}</b></div>
           <div>上次导出：${this._fmt(st.lastExport)}</div>
           <div>上次导入：${this._fmt(st.lastImport)}</div>
+          <div>分层记忆：<b>${st.memory}</b> 个会话（每包完整携带已保存方案、关联总结和审核记录）</div>
           <div>待传出：<b>${st.total}</b> 项${st.tombstones ? `（含 ${st.tombstones} 项删除）` : ''}</div>
           <div style="color:var(--yd-text-secondary,#888);">${SCUI.escape(detail)}</div>
         </div>
         <div style="font-size:12px;line-height:1.8;color:var(--yd-text-secondary,#888);">
-          ${st.firstTime ? '尚未同步过：首次导出会包含全部历史，体积较大，之后只传变化。' : ''}
+          ${st.firstTime ? '尚未同步过：首次导出会包含全部历史，体积较大，之后仍携带分层记忆。' : ''}
           同步聊天、媒体、世界书、论坛、朋友圈、勤务日程、最近驻地简报与 API 预设。世界书分组和开关随条目同步，折叠状态仅保存在本机。保留本机当前API；本机未配置时采用导入配置。包内包含API密钥，仅在自己的设备间传递；壁纸与同步锁不参与。
         </div>
         <div class="sc-dialog-actions" style="display:flex;gap:8px;flex-wrap:wrap;">
           <button id="sc-sync-export" class="sc-primary">导出增量</button>
           <button id="sc-sync-import">导入增量</button>
+          <button id="sc-sync-memory">恢复另存的记忆</button>
           <button id="sc-sync-reset">重置游标</button>
         </div>
       </div>`;
@@ -435,7 +584,7 @@ const SCSync = {
           try {
             const r = await this.exportDelta();
             close();
-            alert(`已导出 ${r.count} 项变更${r.tombstones ? `、${r.tombstones} 项删除` : ''}\n文件大小约 ${(r.bytes / 1024 / 1024).toFixed(2)} MB\n请把这个文件传到另一端导入。`);
+            alert(`已导出 ${r.count} 项变更${r.tombstones ? `、${r.tombstones} 项删除` : ''}\n文件大小约 ${(r.bytes / 1024 / 1024).toFixed(2)} MB\n已携带分层记忆：${r.memory} 个会话。请在另一端更新至 RP26 或以上再导入。`);
           } catch (e) {
             alert(`导出失败：${e.message}`);
           }
@@ -445,6 +594,7 @@ const SCSync = {
           const input = document.getElementById('sc-sync-file');
           if (input) input.click();
         };
+        d.querySelector('#sc-sync-memory').onclick=()=>this.restoreMemory().catch(e=>alert(e.message));
         d.querySelector('#sc-sync-reset').onclick = async () => {
           if (!confirm('重置同步游标后，下次导出会包含全部历史数据（体积较大）。\n用于首次同步或数据缺失时兜底。继续？')) return;
           await this.resetCursor();
