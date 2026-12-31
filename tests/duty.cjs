@@ -28,6 +28,8 @@ const {SCRoster,RosterPage,SCTerminal}=eval(src+'\n;({SCRoster,RosterPage,SCTerm
     tasks.push({...tasks[1],deleted_at:1});
     kv[SCRoster.key(id,id,'2026-12-31')]={sessionId:id,characterId:id,date:'2026-12-31',tasks};
   }
+  db.sessions[0].title='Role A';
+  db.sessions.push({id:'alternate',title:'Other',participantCharacterIds:['A']});
   await RosterPage.refreshFeed();
   assert.deepEqual(RosterPage.feed.map(r=>r.title),['Role A','Role B']);
   assert.deepEqual(RosterPage.feed[0].tasks.map(r=>r.target.taskId),['6','7','8','9','10','11','12']);
@@ -38,6 +40,11 @@ const {SCRoster,RosterPage,SCTerminal}=eval(src+'\n;({SCRoster,RosterPage,SCTerm
   await card.querySelector('task5').onclick();
   assert.match(modal.innerHTML,/task 11/);
   assert.match(page.innerHTML,/data-generate/);
+  assert.doesNotMatch(page.innerHTML,/CURRENT ASSIGNMENT|roster-current|NO ACTIVE ASSIGNMENT/);
+  assert.equal((page.innerHTML.match(/aria-current="time"/g)||[]).length,1);
+  assert.match(page.innerHTML,/data-state="IN_PROGRESS"/);
+  assert.match(page.innerHTML,/data-state="SCHEDULED"/);
+  assert.match(page.innerHTML,/data-session/);
   assert.doesNotMatch(page.innerHTML+modal.innerHTML,/data-report|data-audit|data-export|data-import|PERSONNEL COMMENT/);
   Date.now=()=>Date.parse('2026-12-31T12:00Z');await RosterPage.refreshFeed();
   assert.match(card.innerHTML,/data-duty-task="6" aria-current="time"/);
@@ -45,6 +52,9 @@ const {SCRoster,RosterPage,SCTerminal}=eval(src+'\n;({SCRoster,RosterPage,SCTerm
   doc.tasks=[{...doc.tasks[0],title:'night',start_at:'2026-12-31T23:00Z',end_at:'2027-01-01T02:00Z'}];
   Date.now=()=>Date.parse('2027-01-01T01:00Z');await RosterPage.refreshFeed();
   assert.match(card.innerHTML,/night/);assert.match(card.innerHTML,/aria-current="time"/);
+  await RosterPage.open({sessionId:'A',characterId:'A'});
+  assert.match(page.innerHTML,/data-task-date="2026-12-31" aria-current="time"/);
+  assert.equal((page.innerHTML.match(/night/g)||[]).length,1);
   doc.tasks=[];await RosterPage.refreshFeed();assert.match(card.innerHTML,/还没有已保存/);
   focusIds.clear();await RosterPage.refreshFeed();assert.match(card.innerHTML,/加入特别关注/);
   console.log('PASS duty feed, clock, overnight, focus, privacy, navigation, task details');
