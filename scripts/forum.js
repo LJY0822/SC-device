@@ -1892,7 +1892,10 @@ const Forum = {
       let ctx;
       try { ctx = await TaPages._buildFeatureContextForCharacter(id, { maxMsgs: 24 }); } catch {}
       if (ctx?.character && ctx.name?.trim()) {
-        out.push({id,name:ctx.name.trim(),profileText:String(ctx.charProfile||''),transcriptText:String(ctx.chatTranscript||'')});
+        // Roles with project history may have discussed secrets in recent DMs.
+        const project=typeof SCProjects==='undefined'?null:await SCProjects.forum(id).catch(()=>({restricted:true}));
+        out.push({id,name:ctx.name.trim(),profileText:String(ctx.charProfile||''),
+          transcriptText:project?.restricted?'':String(ctx.chatTranscript||''),publicProject:project?.summary});
         continue;
       }
       const c = await Storage.dbGet('characters',id).catch(()=>null);
@@ -1913,6 +1916,7 @@ const Forum = {
       const transcriptText = String(c?.transcriptText || '').trim();
       lines.push(`${i + 1}. 角色名：${String(c?.name || '').trim()}`);
       if (profileText) lines.push(`   设定：${profileText}`);
+      if (c.publicProject) lines.push('   可公开事项（仅在相关时自然提及）：'+String(c.publicProject).slice(0,160));
       if (transcriptText) lines.push(`   近期上下文：${transcriptText}`);
     });
     const socialHints = await this._buildForumRoleSocialSignalsHintText(forumId, 8);

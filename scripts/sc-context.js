@@ -4,11 +4,11 @@ const SCContext = (() => {
   const names = {
     persona:'角色与面具', rules:'系统与通讯规则', format:'聊天模式与回复协议',
     sparkRule:'火花规则', time:'时间与时间戳说明', merge:'跨模式说明',
-    roster:'勤务日程', world:'世界书', summary:'会话总结', cross:'跨会话记忆',
+    roster:'勤务日程', projects:'个人事项 · Personal Projects', world:'世界书', summary:'会话总结', cross:'跨会话记忆',
     moments:'朋友圈互动', forum:'论坛互动', spark:'火花状态', cycle:'周期提示',
     calendar:'日历事件', proactive:'主动消息计划', history:'最近聊天', input:'本轮输入', follow:'查岗续轮'
   };
-  const optional = ['roster','world','summary','cross','moments','forum','spark','cycle','calendar'];
+  const optional = ['roster','projects','world','summary','cross','moments','forum','spark','cycle','calendar'];
   const key = sid => 'sc_context_v1_'+sid;
   const mark = (id,rows) => { for(const row of rows) tags.set(row,id); return rows; };
   const system = (id,content) => mark(id,[{role:'system',content}])[0];
@@ -219,13 +219,15 @@ const SCContext = (() => {
   }
   function normalize(raw={}) {
     const keys = list => Array.isArray(list)?list.filter(k=>optional.includes(k)):[];
-    return {layers:layerConfig(raw?.layers),custom:raw?.custom===true,order:[...new Set([...keys(raw?.order),...optional])],off:[...new Set(keys(raw?.off))]};
+    const order=keys(raw?.order);
+    if(order.includes('roster')&&!order.includes('projects'))order.splice(order.indexOf('roster')+1,0,'projects');
+    return {layers:layerConfig(raw?.layers),custom:raw?.custom===true,order:[...new Set([...order,...optional])],off:[...new Set(keys(raw?.off))].filter(k=>k!=='projects')};
   }
   function load(sid) {
     try { return normalize(JSON.parse(localStorage.getItem(key(sid)))); }
     catch { return normalize(); }
   }
-  const disabled = (plan,id) => plan.custom && plan.off.includes(id);
+  const disabled = (plan,id) => id==='projects' ? plan.projectsEnabled===false : plan.custom && plan.off.includes(id);
   function history(rows,plan) {
     // Resuming a pre-RP23 independent round can bring back an old packed block.
     // Only strip the prefix explicitly tagged by the old packer, never quoted dialogue.
@@ -404,6 +406,7 @@ const SCContext = (() => {
             <p>按结束轮次从新到旧选取，再用本轮已入队文字匹配更早的已勾选总结。整条放不下时跳过。预算只计算本区估算文本量，聊天原文不变。</p>
           </div>
         </details>
+        <label class="rp-out" data-project-line>个人事项 · Personal Projects<input type="checkbox" role="switch" data-project-toggle disabled></label>
         <section data-editor></section>
         <h3>Prompt 预览 <button data-refresh>刷新</button></h3>
         <div class="rp-tabs"><button data-next>预览下一轮</button><button data-last>上轮实发</button></div>
@@ -691,6 +694,10 @@ const SCContext = (() => {
         </div>`).join('')}
         <div class="rp-lock">固定　最近聊天 · 本轮输入</div><p>关闭来源会移除对应注入块。历史正文已有的内容仍会保留。主动消息与查岗权限请在通讯设置中管理。</p>`
         :'<p>沿用 SC-D 原有编排。预览按当前时间与已保存的通讯设置生成，不调用聊天接口。独立群聊预览新轮首位角色。</p>';
+      $('[data-project-line]').hidden=draft.custom;
+      $('[data-project-line]').style.display=draft.custom?'none':'';
+      const toggle=draft.custom?editor.querySelector('[data-id="projects"] input'):$('[data-project-toggle]');
+      if(toggle)SCProjects.bindToggle(toggle,sid,refresh);
       if(draft.custom){
         $('[data-reset]').onclick=()=>{draft=normalize({layers:draft.layers});render();};
         const move=(i,j)=>{
@@ -700,7 +707,7 @@ const SCContext = (() => {
         };
         editor.querySelectorAll('.rp-source').forEach((el,i)=>{
           const k=el.dataset.id;
-          el.querySelector('input').onchange=e=>{
+          if(k!=='projects')el.querySelector('input').onchange=e=>{
             draft.off=e.target.checked?draft.off.filter(x=>x!==k):[...draft.off,k];
             render();
           };
