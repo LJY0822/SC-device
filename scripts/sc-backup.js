@@ -111,9 +111,9 @@ Settings.importData = async file => {
       const counts=Object.entries(input.data || {})
         .map(([k, rows]) => `${k} ${Array.isArray(rows) ? rows.length : 0}`).join('、') || '无';
       const tombs=Array.isArray(input.tombstones) ? input.tombstones.length : 0;
-      if (!await SCBackup.confirm(`这是增量同步包，只把其中的变化合并进本机，不会清空现有数据。包含：${counts}${tombs ? `；删除项 ${tombs}` : ''}。继续？`)) return;
+      if (!await SCBackup.confirm(`这是增量同步包，只把其中的变化合并进本机，不会清空现有数据。分层记忆 ${input.memory?.length||0} 个会话。包含：${counts}${tombs ? `；删除项 ${tombs}` : ''}。继续？`)) return;
       const r=await SCSync.applyDelta(input);
-      alert(`增量合并完成：新增 ${r.added} 项、更新 ${r.updated} 项、删除 ${r.removed} 项`);
+      alert(`增量合并完成：新增 ${r.added} 项、更新 ${r.updated} 项、删除 ${r.removed} 项\n${SCSync.memoryReport(r)}`);
       location.reload();
       return;
     }
