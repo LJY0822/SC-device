@@ -1,8 +1,8 @@
 // Node 22+. Exercise real package encoding / decoding, simulated IDB and two devices.
 const assert=require('node:assert/strict'),fs=require('node:fs');
-const src=['sc-backup','sc-sync','sc-context'].map(n=>fs.readFileSync('scripts/'+n+'.js','utf8')).join('\n');
+const src=['sc-backup','sc-sync','sc-context','sc-aux-api'].map(n=>fs.readFileSync('scripts/'+n+'.js','utf8').replace('SCAuxAPI.init();','')).join('\n');
 function device(){
-  const tables={},local=new Map(),kv=new Map(),state={accept:true};
+  const tables={},local=new Map(),kv=new Map(),settings=new Map(),state={accept:true,prompts:0};
   const table=n=>tables[n]??=new Map();
   const ls={getItem:k=>local.get(k)??null,setItem:(k,v)=>{
     if(state.quota&&k.startsWith('sc_rp02_')){state.quota=false;throw Error('quota');}local.set(k,v);
@@ -10,7 +10,7 @@ function device(){
   const Storage={
     dbGetAll:async n=>[...table(n).values()],dbGet:async(n,k)=>table(n).get(k),
     dbPut:async(n,r)=>table(n).set(r.id||r.key,r),dbDelete:async(n,k)=>table(n).delete(k),
-    kvSet:async(k,v)=>kv.set(k,v),kvGet:async k=>kv.get(k),get:()=>null,
+    kvSet:async(k,v)=>kv.set(k,v),kvGet:async k=>kv.get(k),get:k=>settings.get(k)??null,set:(k,v)=>settings.set(k,v),
     db:{transaction(n,mode){
       const tx={objectStore:()=>({
         put:r=>{if(state.abort)throw Error('abort');table(n).set(r.id,structuredClone(r));},
@@ -21,9 +21,9 @@ function device(){
     }}
   };
   const [sync,context]=new Function('Storage','Settings','localStorage','confirm','prompt','location',src+'\nreturn [SCSync,SCContext]')(
-    Storage,{},ls,()=>state.accept,()=>1,{reload(){}});
+    Storage,{},ls,()=>{state.prompts++;return state.accept},()=>1,{reload(){}});
   kv.set(sync.KV.CURSOR,Date.now());
-  return {sync,context,state,local,kv,s:table('sessions'),copies:table('kv')};
+  return {settings,actors:table('characters'),sync,context,state,local,kv,s:table('sessions'),copies:table('kv')};
 }
 (async()=>{
   const a=device(),b=device(),id='a';
@@ -64,5 +64,72 @@ function device(){
   const c=device();await c.sync.applyDelta(await pack(b));assert.deepEqual(c.context.load(id),b.context.load(id));
   a.context.clearLayers(id);await c.sync.applyDelta(await pack(a));
   assert.equal(c.local.has(draft),false);assert.equal(c.context.load(id).layers.items.length,0);
+  const pc=device(),phone=device();
+  const preset=(id,name,updatedAt,model)=>({id,name,updatedAt,data:{apiKey:'test',baseUrl:'https://example.invalid',model}});
+  const base=preset('home','hajimi',1,'old');
+  const remote=preset('office','hajimi',2,'new');
+  const legacy=preset('copy','hajimi（同步）',1,'copy');
+  phone.settings.set('api_config_presets',{home:base,copy:legacy});
+  phone.settings.set('current_api_config','home');
+  phone.settings.set('api_key','existing');
+  pc.settings.set('api_config_presets',{office:remote});
+  pc.settings.set('current_api_config','office');
+  pc.actors.set('actor',{id:'actor',updatedAt:Date.now(),scApiPresetId:'office'});
+  const incoming=await pack(pc);
+  await phone.sync.applyDelta(incoming);
+  assert.equal(phone.actors.get('actor').scApiPresetId,'home');
+  assert.equal(phone.settings.get('api_model'),'new');
+  assert.equal(phone.settings.get('current_api_config'),'home');
+  assert.equal(phone.settings.get('api_config_presets').home.id,'home');
+  for(let i=0;i<3;i++){
+    await pc.sync.applyDelta(await pack(phone));
+    await phone.sync.applyDelta(await pack(pc));
+  }
+  assert.deepEqual(Object.keys(phone.settings.get('api_config_presets')),['home','copy']);
+  assert.deepEqual(phone.settings.get('api_config_presets').copy,legacy);
+  assert.equal(pc.settings.get('api_config_presets').office.data.model,'new');
+  const names=phone.sync.mergePresets({home:base},{home:preset('home','other',3,'different')});
+  assert.equal(Object.keys(names.value).length,2);
+  assert.equal(names.value[names.ids.home].name,'other');
+  assert.equal(phone.sync.mergePresets({office:remote},{home:base}).value.office.data.model,'new');
+  const aux=(id,name,updatedAt)=>({id,name,updatedAt,config:{apiKey:'test',baseUrl:'example.invalid',model:String(updatedAt)}});
+  phone.settings.set('sc_aux_api_profiles_v1',{activeId:'local',items:[aux('local','aux',1)]});
+  phone.settings.set('sc_aux_api_v1',aux('local','aux',1).config);
+  phone.settings.set('image_gen_config_presets',{home:base});
+  await phone.sync.applySettings({local:[
+    {key:'sc_aux_api_profiles_v1',value:{activeId:'remote',items:[aux('remote','aux',2)]}},
+    {key:'image_gen_config_presets',value:{office:remote}}]});
+  assert.equal(phone.settings.get('sc_aux_api_v1').model,'2');
+  assert.equal(phone.settings.get('sc_aux_api_profiles_v1').activeId,'local');
+  assert.equal(phone.settings.get('image_gen_config_presets').home.data.model,'new');
+  const start=pc.context.normalize({layers:{enabled:true,items}});
+  const edit=structuredClone(start);
+  edit.layers.items.push({text:'4',enabled:true,priority:'P0'});
+  pc.context.stampCore(start,edit);
+  assert(edit.layers.coreAt>0);
+  const budget=structuredClone(edit);budget.layers.budget=4000;
+  pc.context.stampCore(edit,budget);
+  assert.equal(budget.layers.coreAt,edit.layers.coreAt);
+  for(const dev of [pc,phone])dev.s.set(id,{id,updatedAt:1});
+  pc.local.set(key,JSON.stringify(edit));phone.local.set(key,JSON.stringify(start));
+  phone.state.accept=false;
+  const four=await pack(pc);
+  await phone.sync.applyDelta(four);
+  assert.deepEqual(phone.context.load(id),edit);
+  assert.equal(phone.state.prompts,0);
+  const five=structuredClone(edit);five.layers.items.at(-1).text='5';
+  phone.context.stampCore(edit,five);
+  phone.local.set(key,JSON.stringify(five));
+  await phone.sync.applyDelta(four);
+  assert.deepEqual(phone.context.load(id),five);
+  await pc.sync.applyDelta(await pack(phone));
+  assert.deepEqual(pc.context.load(id),five);
+  const six=structuredClone(five);six.layers.items=[];six.layers.stage='other';
+  pc.context.stampCore(five,six);pc.local.set(key,JSON.stringify(six));
+  await phone.sync.applyDelta(await pack(pc));
+  assert.equal(phone.context.load(id).layers.items.length,0);
+  assert.equal(phone.context.load(id).layers.stage,'');
+  assert.equal(phone.state.prompts,1);
+  console.log('RP27 PASS: named presets, active and role IDs, repeated roundtrips, core-only clock, deletion, stale packets and independent stage conflict');
   console.log('RP-02.2 PASS: snapshots, 95 sources, P0-P2, draft, replay, conflicts, restore, rollback, legacy, relay, clear');
 })().catch(e=>{console.error(e);process.exitCode=1});

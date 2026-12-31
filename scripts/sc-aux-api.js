@@ -12,7 +12,7 @@ const SCAuxAPI = {
   async feature(spec={}){const messages=TaPages._buildAiMessagesWithOptionalRealtime(spec.systemMessages,spec.userMessage,spec.userContentParts);const data=await this.request(messages,spec.extraPayload||{});const raw=TaPages._normalizeAiContent(data?.choices?.[0]?.message?.content);return {data,raw,parsed:typeof spec.parse==='function'?spec.parse(raw):raw};},
   profilesKey:'sc_aux_api_profiles_v1',
   profiles(){const saved=Storage.get(this.profilesKey);if(saved&&Array.isArray(saved.items)&&saved.items.length&&saved.items.some(p=>p.id===saved.activeId))return saved;return {activeId:'default',items:[{id:'default',name:'默认',config:Storage.get(this.key)||{}}]};},
-  storeProfile(config){const book=this.profiles();book.items.find(p=>p.id===book.activeId).config={...config};Storage.set(this.profilesKey,book);Storage.set(this.key,{...config});this.savedDraft=JSON.stringify(config);},
+  storeProfile(config){const book=this.profiles();const item=book.items.find(p=>p.id===book.activeId);item.config={...config};item.updatedAt=Date.now();Storage.set(this.profilesKey,book);Storage.set(this.key,{...config});this.savedDraft=JSON.stringify(config);},
   activate(id){this.modelRequest?.abort();this.modelRequest=null;const book=this.profiles(),profile=book.items.find(p=>p.id===id);if(!profile)return;book.activeId=id;Storage.set(this.profilesKey,book);Storage.set(this.key,{...profile.config});this.loadForm();},
   loadForm(){const book=this.profiles();this.draft={...this.config()};this.savedDraft=JSON.stringify(this.draft);const select=document.getElementById('aux-api-config-select');select.replaceChildren(...book.items.map(p=>new Option(p.name,p.id)));select.value=book.activeId;this.renderForm();this.status('');},
   status(text){document.getElementById('aux-api-status').textContent=text;},
@@ -43,9 +43,133 @@ const SCAuxAPI = {
     for(const [id,field,title,type] of [['base-url','baseUrl','API 地址','url'],['api-key','apiKey','API Key','password'],['max-tokens','maxTokens','最大输出 Token','number']])page.querySelector('#aux-api-row-'+id).onclick=()=>this.edit(field,title,type);
     manual.onclick=()=>this.edit('model','模型名称');fetchButton.onclick=()=>this.fetchModels();page.querySelector('#aux-api-model').onfocus=()=>this.fetchModels();page.querySelector('#aux-api-model').onchange=e=>{this.draft.model=e.target.value;this.status('有未保存的更改');};
     page.querySelector('#aux-api-config-select').onchange=e=>{if(JSON.stringify(this.draft)!==this.savedDraft&&!confirm('当前辅助API配置有未保存更改，确定切换吗？')){e.target.value=this.profiles().activeId;return;}this.activate(e.target.value);};
-    page.querySelector('#aux-api-config-add').onclick=()=>{const name=prompt('请输入辅助 API 配置名称：');if(!name?.trim())return;const book=this.profiles(),id=State.generateId();book.items.push({id,name:name.trim(),config:{...this.draft}});Storage.set(this.profilesKey,book);this.activate(id);this.status('已新增配置');};
+    page.querySelector('#aux-api-config-add').onclick=()=>{const name=prompt('请输入辅助 API 配置名称：');if(!name?.trim())return;const book=this.profiles(),id=State.generateId();book.items.push({id,name:name.trim(),updatedAt:Date.now(),config:{...this.draft}});Storage.set(this.profilesKey,book);this.activate(id);this.status('已新增配置');};
     page.querySelector('#aux-api-config-delete').onclick=()=>{const book=this.profiles(),profile=book.items.find(p=>p.id===book.activeId);if(!confirm('确定删除辅助API配置“'+profile.name+'”？'))return;book.items=book.items.filter(p=>p.id!==book.activeId);if(!book.items.length)book.items=[{id:'default',name:'默认',config:{}}];book.activeId=book.items[0].id;Storage.set(this.profilesKey,book);this.activate(book.activeId);};
     page.querySelector('#aux-save-api').onclick=()=>{this.storeProfile(this.draft);this.status('已存储，当前辅助配置已生效');};
   }
 };
+
+
+// RP27: register only preset and memory reconciliation after the sync service loads.
+// The existing delta transport, cursor, general settings and table writes stay unchanged.
+function configurePresetSync(sync){
+  const applySettings=sync.applySettings;
+  const archive=sync.archiveMemory;
+  Object.assign(sync,{
+  // Match within one API family by trimmed display name. Retain local identifiers.
+  mergePresets(local,incoming,device){
+    const array=Array.isArray(local)||Array.isArray(incoming);
+    const entries=v=>Array.isArray(v)?v.filter(r=>r?.id).map(r=>[r.id,r]):Object.entries(v||{});
+    const map=new Map(entries(local)),ids=Object.create(null),updated=new Set();
+    const name=r=>String(r?.name||'').trim();
+    const stamp=r=>Number(r?.updatedAt)||Number(r?.createdAt)||0;
+    for(const [id,row] of entries(incoming)){
+      if(!row||typeof row!=='object'||!id)continue;
+      const matches=[...map].filter(([,v])=>name(row)&&name(v)===name(row));
+      // Never delete pre-existing same-name duplicates. Prefer a shared ID.
+      const match=matches.find(([k])=>k===id)||matches.sort((a,b)=>stamp(b[1])-stamp(a[1]))[0];
+      let target=match?.[0]??id;
+      if(!match&&map.has(target)&&name(map.get(target))!==name(row)){
+        const base='preset_'+id+'_';
+        let i=1;
+        while(map.has(base+i))i++;
+        target=base+i;
+      }
+      ids[id]=target;
+      const prior=map.get(target);
+      if(prior&&stamp(row)<=stamp(prior))continue;
+      map.set(target,{...row,id:target});
+      updated.add(target);
+    }
+    return {value:array?[...map.values()]:Object.fromEntries(map),ids,updated};
+  },
+  activateUpdated(key,data){
+    if(!data)return;
+    const fields=key==='api_config_presets'
+      ?{apiKey:'api_key',baseUrl:'base_url',model:'api_model',chatRounds:'chat_rounds',apiMaxTokens:'api_max_tokens',apiTemperature:'api_temperature'}
+      :{apiKey:'image_gen_api_key',baseUrl:'image_gen_base_url',model:'image_gen_model',autoMoments:'image_gen_auto_moments'};
+    // Keep endpoint and credentials paired, even when clearing an old key.
+    for(const [field,k] of Object.entries(fields)){
+      if(Object.hasOwn(data,field)||field==='baseUrl'||field==='apiKey')Storage.set(k,data[field]??'');
+    }
+  },
+
+  async applySettings(settings,device){
+    const rows=Array.isArray(settings?.local)?settings.local:[];
+    const updates=[];
+    // Reapply changed parameters only to the selected profile. Never switch
+    // a configured device to another profile or replace a standalone key.
+    for(const [key,selector] of [['api_config_presets','current_api_config'],
+                                ['image_gen_config_presets','current_image_gen_config'],
+                                ['sc_aux_api_profiles_v1',null]]){
+      const incoming=rows.find(r=>r?.key===key)?.value;
+      if(!incoming||typeof Storage.get!=='function')continue;
+      const local=Storage.get(key);
+      const merged=this.mergePresets(selector?local:local?.items,selector?incoming:incoming.items,device);
+      const old=selector?Storage.get(selector):local?.activeId;
+      updates.push(()=>{
+        const book=Storage.get(key);
+        const active=selector?Storage.get(selector):book?.activeId;
+        if(!active||(active===old&&!merged.updated.has(active)&&
+          !(selector&&!local?.[active])))return;
+        const values=selector?book:book?.items;
+        const preset=Array.isArray(values)?values.find(p=>p.id===active):values?.[active];
+        if(selector)this.activateUpdated(key,preset?.data);
+        else if(preset?.config)Storage.set('sc_aux_api_v1',preset.config);
+      });
+    }
+    const count=await applySettings.call(this,settings,device);
+    for(const update of updates)update();
+    return count;
+  },
+  async archiveMemory(p){
+    return archive.call(this,p.original||p);
+  },
+  async planMemory(pkg,decoded){
+    // Remap incoming character bindings to the retained local preset IDs.
+    const rows=pkg.settings?.local;
+    const presets=Array.isArray(rows)&&rows.find(r=>r?.key==='api_config_presets');
+    if(presets&&Array.isArray(decoded.characters)){
+      const {ids}=this.mergePresets(Storage.get('api_config_presets'),presets.value,pkg.deviceId);
+      for(const actor of decoded.characters){
+        if(actor?.scApiPresetId&&ids[actor.scApiPresetId])actor.scApiPresetId=ids[actor.scApiPresetId];
+      }
+    }
+    if(pkg.memory===undefined)return [];
+    if(!Array.isArray(pkg.memory))throw Error('分层记忆列表格式错误');
+    const sessions=new Map((decoded.sessions||[]).map(s=>[s.id,s]));
+    if(sessions.size!==(decoded.sessions||[]).length)throw Error('同步包中有重复会话');
+    const seen=new Set(),plans=[];
+    const tombs=[...await this._tombstones(),...(pkg.tombstones||[])];
+    for(const entry of pkg.memory){
+      const {id,plan,review}=this.checkMemory(entry);
+      if(!sessions.has(id)||seen.has(id))throw Error('分层记忆缺少唯一的关联会话');
+      seen.add(id);
+      const row=sessions.get(id),cur=await Storage.dbGet('sessions',id);
+      if(tombs.some(t=>t.store==='sessions'&&t.id===id&&Number(t.deletedAt)>=this._revision('sessions',row)))continue;
+      const before=this.readMemory(id),after={id,plan,review};
+      const prior=this.memorySource(cur),source=this.memorySource(row);
+      const sameSource=JSON.stringify(prior)===JSON.stringify(source);
+      const core=SCContext.coreChoice(before,after);
+      const samePlan=core?core.same:JSON.stringify(before)===JSON.stringify(after);
+      if(samePlan&&sameSource&&!core?.incoming)continue;
+      const conflict=(before&&!samePlan)||(cur&&!sameSource&&
+        (prior.memoryEnhanceHistory?.length||prior.memoryEnhanceEnabled===false||prior.memoryEnhanceHelperPrompt));
+      let accept=true;
+      const title=String(row.title||row.participantCharacterNames?.join('、')||id).slice(0,80);
+      if(conflict){
+        accept=confirm((core?'核心记忆已按修改时间选定，以下选择只影响其他设置、总结及草稿。\n':'')+'「'+title+'」的记忆版本不同。\n本机：'+this.memoryLabel(before)+'，一级总结 '+(prior.memoryEnhanceHistory?.length||0)+' 条\n导入：'+this.memoryLabel(after)+'，一级总结 '+(source.memoryEnhanceHistory?.length||0)+' 条'+
+          '\n确定＝采用文件中的记忆方案、一级总结和草稿。取消＝保留本机记忆，继续合并其他数据。未采用的版本会另存于「增量同步」。');
+      }
+      const selected=core?(accept?core.peer:core.local):(accept?after:before);
+      const original={id,title,before,after,prior,source,accept,conflict:!!conflict};
+      // Commit the chosen core independently even when keeping local summaries.
+      plans.push({...original,original,after:selected,source:accept?source:prior,accept:accept||!!core?.incoming});
+    }
+    return plans;
+  },
+
+  });
+}
+if(typeof SCSync!=='undefined'&&typeof SCContext!=='undefined')configurePresetSync(SCSync);
 SCAuxAPI.init();
