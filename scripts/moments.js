@@ -1,10 +1,10 @@
 // 朋友圈
-// 用户发表成功后：选取常聊至多 5 个角色 + 各会话最近聊天摘录 → 调用与聊天相同的 /chat/completions
-// → 解析：候选角色每人 1 条评论（必出）+ AI 自行决定点赞 [朋友圈点赞]momentId|角色名
+// 用户发布后，先轮换候选人，再由模型按内容选择评论、点赞或略过。
 const Moments = {
   maxImages: 9,
   _momentEngagementInFlight: new Set(),
   _momentImageGenInFlight: new Set(),
+  _ENGAGEMENT_RECENT_KEY: 'moments_recent_commenters_v1',
   _MOMENTS_SELECTION_KEY: 'moments_generation_characters_v1',
   _momentsUpdateInFlight: false,
   _MOMENTS_ROLE_SIGNAL_KEY_PREFIX: 'moments_role_social_signals_',
@@ -110,7 +110,7 @@ const Moments = {
     const rows = await this._getGenerationCharacters();
     const e = SCUI.escape;
     await SCUI.modal('朋友圈生成设置',
-      '<p>勾选下次刷新的候选角色，每次最多生成 3 人。按最近 48 小时消息数排序，无消息角色随机补足。名单会保留，直到你再次修改。</p>' +
+      '<p>勾选可发动态、评论和点赞的角色。刷新时最多生成 3 人的动态。你发动态后，从名单中轮换邀请最多 5 人参与，不要求人人评论。清空名单并保存可关闭自动互动。</p>' +
       '<p>优先参考最近一段单聊。群聊只统计该角色本人的发言，且仅在没有近期单聊时参考。无消息时使用人设和已开启的单聊总结记忆。</p>' +
       '<div class="moments-generation-roster">' + (rows.length ? rows.map(row =>
         '<label><input type="checkbox" name="moments-character" value="' + e(row.characterId) + '" ' + (row.selected ? 'checked' : '') + '><span>' + e(row.character.name) + '</span></label>'
@@ -196,8 +196,8 @@ const Moments = {
     return matches[0];
   },
 
-  async _getGenerationCandidates() {
-    const roster = await this._getGenerationCharacters();
+  async _getGenerationCandidates(roster = null) {
+    roster ??= await this._getGenerationCharacters();
     const names = new Map(roster.map(row => [row.characterId, row.character.name]));
     const candidates = new Map(roster.filter(row => row.selected).map(row => [row.characterId, {
       ...row, characterName: row.character.name, newCount: 0, source: null, singles: []
@@ -1155,91 +1155,50 @@ const Moments = {
     refreshPostState();
   },
 
-  async _getCharacterMap() {
-    try {
-      if (typeof Chat !== 'undefined' && Chat && typeof Chat.getCharacterMap === 'function') {
-        return await Chat.getCharacterMap(true);
-      }
-    } catch (e) {}
-    return new Map();
-  },
-
-  _aggregateMessagesBySession(allMessages) {
-    const bySession = new Map();
-    const list = Array.isArray(allMessages) ? allMessages : [];
-    for (const msg of list) {
-      const sid = String(msg?.sessionId || '').trim();
-      if (!sid) continue;
-      const t = Number(msg?.createdAt || msg?.ts || 0) || 0;
-      const cur = bySession.get(sid) || { count: 0, lastAt: 0 };
-      cur.count += 1;
-      if (t > cur.lastAt) cur.lastAt = t;
-      bySession.set(sid, cur);
+  // Legacy users without a saved list keep the chat-only boundary. An empty saved list opts out.
+  async _engagementCandidates(moment) {
+    const roster = await this._getGenerationCharacters();
+    if (!Array.isArray(await Storage.kvGet(this._MOMENTS_SELECTION_KEY))) {
+      const ids = new Set((await Storage.dbGetAll('sessions')).flatMap(s =>
+        Chat._getSessionParticipantIdsForCrossMemory(s)));
+      for (const row of roster) row.selected = ids.has(row.characterId);
     }
-    return bySession;
-  },
-
-  /**
-   * 常聊：按会话消息最近活跃度排序，取最多 5 个不同角色（用角色名展示，内部用 session 拉最近聊天）
-   */
-  async _pickTopChatCharacters(max = 5) {
-    const sessions = await Storage.dbGetAll('sessions');
-    const messages = await Storage.dbGetAll('messages');
-    const agg = this._aggregateMessagesBySession(messages);
-    const map = await this._getCharacterMap();
-
-    const rows = (Array.isArray(sessions) ? sessions : [])
-      .map((s) => {
-        const ids = Array.isArray(s?.participantCharacterIds) && s.participantCharacterIds.length
-          ? s.participantCharacterIds.filter(Boolean).map(String)
-          : (s?.characterId ? [String(s.characterId)] : []);
-        const a = agg.get(String(s?.id || '')) || { count: 0, lastAt: 0 };
-        const score = (Number(a.lastAt) || 0) + (Number(a.count) || 0) * 1000;
-        return { session: s, ids, score };
-      })
-      .filter((r) => r.ids.length)
-      .sort((a, b) => b.score - a.score);
-
-    const seen = new Set();
-    const seenNames = new Set();
-    const out = [];
-    for (const row of rows) {
-      for (const cid of row.ids) {
-        if (seen.has(cid)) continue;
-        const ch = map.get(cid);
-        const name = String(ch?.name || '').trim();
-        if (!name || seenNames.has(name)) continue;
-        seen.add(cid);
-        seenNames.add(name);
-        out.push({
-          characterId: cid,
-          name,
-          description: String(ch?.description || '').trim().slice(0, 500),
-          sessionId: String(row.session?.id || '')
-        });
-        if (out.length >= max) return { candidates: out, allMessages: messages };
-      }
+    const pool = await this._getGenerationCandidates(roster);
+    if (!pool.length) return [];
+    const recent = await Storage.kvGet(this._ENGAGEMENT_RECENT_KEY);
+    const last = Array.isArray(recent?.[0]) ? recent[0] : [];
+    const prior = Array.isArray(recent?.[1]) ? recent[1] : [];
+    const text = String(moment.text || '').toLowerCase();
+    const names = new Set();
+    const ranked = [];
+    for (const c of pool) {
+      if (names.has(c.characterName)) continue;
+      names.add(c.characterName);
+      const name = c.characterName.toLowerCase();
+      const mentioned = text.includes(name) || name.split(/\s+/).some(part => part.length >= 4 && text.includes(part));
+      // Weighted sampling without replacement. Cap the activity advantage.
+      const weight = (1 + Math.min(1, c.newCount / 10)) *
+        (last.includes(c.characterId) ? 0.25 : 1) * (prior.includes(c.characterId) ? 0.65 : 1);
+      ranked.push({ c, mentioned, score: -Math.log(1 - Math.random()) / weight });
     }
-    return { candidates: out, allMessages: messages };
-  },
-
-  _getRecentChatSnippet(allMessages, sessionId, maxLines = 14) {
-    const sid = String(sessionId || '').trim();
-    if (!sid) return '';
-    const list = (Array.isArray(allMessages) ? allMessages : [])
-      .filter((m) => String(m?.sessionId || '') === sid)
-      .sort((a, b) => (Number(a?.createdAt || 0) || 0) - (Number(b?.createdAt || 0) || 0));
-    const tail = list.slice(-maxLines);
-    return tail
-      .map((m) => {
-        const who = m.role === 'user'
-          ? '用户'
-          : String(m.characterName || '角色').trim() || '角色';
-        const text = String(m.content || '').replace(/\s+/g, ' ').trim().slice(0, 220);
-        return `${who}：${text}`;
-      })
-      .filter(Boolean)
-      .join('\n');
+    ranked.sort((a,b) => Number(b.mentioned)-Number(a.mentioned) || a.score-b.score);
+    const limit = Math.min(ranked.length, 5);
+    const min = Math.min(limit, Math.max(1, ranked.filter(x=>x.mentioned).length));
+    const count = min + Math.floor(Math.random() * (limit - min + 1));
+    const picked = ranked.slice(0, count);
+    if (picked[0].c.characterId === last[0] && !picked[0].mentioned && ranked.length>1 && Math.random()<0.8) {
+      if (count===1) picked[0]=ranked[1];
+      else picked.push(picked.shift());
+    }
+    return Promise.all(picked.map(async ({c}) => {
+      const {character,characterId,characterName,source}=c;
+      const project = typeof SCProjects==='undefined' ? null :
+        await SCProjects.forum(characterId).catch(()=>({restricted:true}));
+      const snippet = project?.restricted ? '' : (source?.lines || []).slice(0,14).reverse()
+        .map(l => (l.role==='user'?'用户':characterName)+'：'+l.text.slice(0,220)).join('\n');
+      return {characterId,name:characterName,snippet,
+        description:String(character.description || character.data?.description || '').slice(0,500)};
+    }));
   },
 
   _normalizeApiContent(content) {
@@ -1367,40 +1326,6 @@ const Moments = {
     return urls;
   },
 
-  _buildMomentEngagementPrompt(moment, candidates) {
-    const mid = String(moment?.id || '').trim();
-    const text = String(moment?.text || '').trim();
-    const imgN = Array.isArray(moment?.images) ? moment.images.filter(Boolean).length : 0;
-    const visionN = this._collectMomentVisionImageUrls(moment).length;
-    const lines = [];
-    lines.push(`目标 momentId（必须原样使用）：${mid}`);
-    lines.push(`朋友圈正文：${text || '（无文字）'}`);
-    lines.push(
-      visionN
-        ? `附图：${visionN} 张（本请求将附带配图，请结合画面与文字理解）`
-        : imgN
-          ? `附图：${imgN} 张（只需根据文字与常识想象，不要编造具体画面细节）`
-          : '附图：无'
-    );
-    lines.push('');
-    lines.push('候选角色（角色名必须完全一致，从中选择，不要编造）：');
-    candidates.forEach((c, idx) => {
-      lines.push(`${idx + 1}. 角色名：${c.name}`);
-      if (c.description) lines.push(`   人设摘要：${c.description}`);
-      const snip = this._getRecentChatSnippet(c._allMessages || [], c.sessionId, 14);
-      lines.push(snip ? `   与用户最近聊天摘录：\n${snip.split('\n').map((l) => '   ' + l).join('\n')}` : '   与用户最近聊天摘录：（暂无）');
-      lines.push('');
-    });
-    const n = candidates.length;
-    lines.push(`最近常聊的 ${n} 个候选角色必须每人各评论 1 条（共 ${n} 条评论，不得遗漏任一角色）。`);
-    lines.push('是否点赞仍由你判断：在候选角色中自行决定谁会额外点赞（可不输出任何点赞行；已评论的角色也可以点赞）。');
-    lines.push('输出要求：只输出协议行，不要其它说明。');
-    lines.push(`评论格式：[朋友圈评论]${mid}|角色名|评论正文`);
-    lines.push(`点赞格式：[朋友圈点赞]${mid}|角色名`);
-    lines.push('评论正文单行、不要换行，不要出现 ]，尽量少用 |。评论必须输出满候选人数；点赞行最多 5 行。');
-    return lines.join('\n');
-  },
-
   _buildMomentEngagementTask(moment, candidates) {
     const m = moment && moment.id ? moment : null;
     const list = Array.isArray(candidates) ? candidates : [];
@@ -1413,8 +1338,8 @@ const Moments = {
     const candidateCount = list.length;
     const systemRoleAndGoal = [
       '你是「手机里的朋友圈」互动模拟器。',
-      `目标：根据用户刚发的一条朋友圈，以及最近常聊的 ${candidateCount} 个候选角色信息生成互动。`,
-      `- 评论：候选列表中的每个角色都必须各发 1 条评论（共 ${candidateCount} 条，不得遗漏任一角色名）。`,
+      `目标：根据用户刚发的一条朋友圈，以及本次选出的 ${candidateCount} 个候选角色信息生成互动。`,
+      '- 依据话题、关系和角色兴趣选择发言者，允许只点赞或不参与。按自然反应顺序输出，不要公开私聊内容。',
       '- 点赞：在候选角色中由你判断谁会点赞（可选，可不输出任何点赞行；已评论的角色也可以额外点赞）。'
     ].join('\n');
 
@@ -1435,7 +1360,7 @@ const Moments = {
       ...list.map((c, idx) => {
         const name = String(c?.name || '').trim();
         const desc = String(c?.description || '').trim();
-        const snip = this._getRecentChatSnippet(c?._allMessages || [], c?.sessionId, 14);
+        const snip = c.snippet || '';
         return [
           `${idx + 1}. 角色名：${name}`,
           desc ? `   人设摘要：${desc}` : '',
@@ -1450,11 +1375,11 @@ const Moments = {
       `评论格式：[朋友圈评论]${mid}|角色名|评论正文`,
       `点赞格式：[朋友圈点赞]${mid}|角色名`,
       '评论正文单行、不要换行，不要出现 ]，尽量少用 |。',
-      `必须输出 ${candidateCount} 条评论（候选角色每人 1 条）；点赞行 0～${candidateCount} 条，由你决定是否点赞。`
+      '每人最多评论一次、点赞一次。没有人适合互动时仅输出 NONE。'
     ].join('\n');
 
     const userMessage = [
-      `请为全部 ${candidateCount} 个候选角色各生成 1 条评论，并自行决定其中哪些角色会点赞。`,
+      '请判断谁想回应这条动态，再生成相应的评论或点赞。',
       '只输出协议行，不要其它说明。'
     ].join('\n');
 
@@ -1492,10 +1417,9 @@ const Moments = {
         throw new Error('通用 AI 骨架不可用');
       }
 
-      const { candidates, allMessages } = await this._pickTopChatCharacters(5);
+      const candidates = await this._engagementCandidates(m);
       if (!candidates.length) return;
 
-      candidates.forEach((c) => { c._allMessages = allMessages; });
       const task = this._buildMomentEngagementTask(m, candidates);
       if (!task) return;
       const { raw } = await SCAuxAPI.feature(task.spec);
@@ -1508,21 +1432,19 @@ const Moments = {
       const actions = this._parseMomentEngagementResponse(rawContent, m.id, allowedNames);
       const nLike = actions.filter((a) => a.type === 'like').length;
       const nCom = actions.filter((a) => a.type === 'comment').length;
-      const expectedCom = candidates.length;
       if (actions.length) {
         const parts = [];
         if (nCom) parts.push(`${nCom}条评论`);
         if (nLike) parts.push(`${nLike}个点赞`);
-        let msg = `已收到回复：${parts.join('、')}`;
-        if (nCom < expectedCom) {
-          msg += `（应有 ${expectedCom} 条评论，部分未生成）`;
-        }
-        this._notifyMomentEngagementResult(msg);
-      } else {
-        this._notifyMomentEngagementResult('已收到回复：暂未生成评论');
-      }
-      if (actions.length) {
+        const msg = `已收到回复：${parts.join('、')}`;
         await this._applyMomentEngagement(m.id, actions);
+        this._notifyMomentEngagementResult(msg);
+        if (nCom) {
+          const ids = new Map(candidates.map(c => [c.name,c.characterId]));
+          const current = actions.filter(a=>a.type==='comment').map(a=>ids.get(a.name));
+          const history = await Storage.kvGet(this._ENGAGEMENT_RECENT_KEY);
+          await Storage.kvSet(this._ENGAGEMENT_RECENT_KEY, [current, ...(Array.isArray(history)?history.slice(0,1):[])]);
+        }
       }
       if (typeof State !== 'undefined' && State.currentPage === 'page-moments') {
         await this.renderList();

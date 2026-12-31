@@ -45,7 +45,7 @@ const ProjectPage={
           ${button('delete',pending?'忽略':'删除')}</footer>
           </section></details>`;
       };
-      root.innerHTML=`<header class="yd-page-header"><button aria-label="返回" data-back>‹</button><h2>个人事项</h2><small>RP-02</small></header>
+      root.innerHTML=`<header class="yd-page-header"><button aria-label="返回" data-back>‹</button><h2>个人事项</h2><span aria-hidden="true"></span></header>
       <main class="yd-page-content"><small>OPERATIONS　/　PERSONAL PROJECTS</small>
       ${!selected?'<p>请先与角色建立会话。</p>':`
       <select aria-label="角色与会话" data-person>${choices.map((x,i)=>`<option value="${i}" ${idx===i?'selected':''}>${e(x.name)}</option>`).join('')}</select>
