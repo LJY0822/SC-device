@@ -1,15 +1,15 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>更新 SC 程序</title>
 <style>:root{font:15px Arial,'Microsoft YaHei',sans-serif;color:#202329;background:#f6f7f8}main{max-width:440px;margin:10vh auto;padding:24px;background:white;border:1px solid #e4e6e8;border-radius:16px}h1{font-size:22px}p{line-height:1.8}button,a{font:inherit}button{padding:12px 18px;border:0;border-radius:10px;background:#947746;color:white}a{color:#806233}#status{white-space:pre-wrap}</style>
-<main><h1>更新程序，保留原数据</h1><p>当前版本：2026.12.31 RP29 · 首页仅显示角色名，当前任务在日程时间轴内高亮，日夜模式分别配色。</p><p>RP28 · 首页勤务自动显示特别关注角色的当日时间轴，含受限任务标题与时间。当前时段高亮。</p><p>RP27 · 同名 API 预设和核心记忆列表采用较新版本。请在「上下文编排」右上角确认 RP27，旧副本不自动清理。请两端都更新。</p><p>RP26 · RP-02.2 增量同步完整携带分层记忆和审核记录。请两端都更新后重新导出。遇到不同版本可选择采用文件或保留本机。</p><p>RP25 · RP-02.1 分层记忆支持逐条定级、增量整理和覆盖范围检查。旧核心记忆按行保留为 P0，编辑后请保存方案。</p><p>RP24 · RP-02 分层记忆管理。可在上下文编排中按会话启用，原有总结勾选不变。</p><p>RP23 · RP-01.1 修复跨模式对话重复携带会话总结的问题。可在上下文编排中展开「去重检查」。原始聊天与记忆书保持不变。</p><p>RP22 · 新增 RP-01 上下文编排。打开聊天右上角的三点菜单，在「SC · 通讯设置」中查看下一轮预览、调整来源或回看已发送请求。</p><p>RP21 · 修复切换模式后线上消息混入线下并重复发送的问题。旧版错位的个人消息可点选「移回线上」，原文和时间保留。</p><p>请先等待正在进行的 AI 回复结束，关闭其他 SC 标签页。此操作仅刷新本站程序离线缓存，不读取或清空聊天、图片、角色、设置和游戏存档。</p><button id="update">更新并返回 SC</button><p id="status" role="status" aria-live="polite"></p><a href="./">返回 SC</a></main>
+<main><h1>更新程序，保留原数据</h1><p>当前版本：2026.12.31 RP30 · 修复论坛角色参与，支持发帖及评论触发主动私聊。请检查此前被取消的论坛勾选。开启主动消息后，发帖最多额外调用一次辅助 API。</p><p>RP29 · 首页仅显示角色名，当前任务在日程时间轴内高亮，日夜模式分别配色。</p><p>RP28 · 首页勤务自动显示特别关注角色的当日时间轴，含受限任务标题与时间。当前时段高亮。</p><p>RP27 · 同名 API 预设和核心记忆列表采用较新版本。请在「上下文编排」右上角确认 RP27，旧副本不自动清理。请两端都更新。</p><p>RP26 · RP-02.2 增量同步完整携带分层记忆和审核记录。请两端都更新后重新导出。遇到不同版本可选择采用文件或保留本机。</p><p>RP25 · RP-02.1 分层记忆支持逐条定级、增量整理和覆盖范围检查。旧核心记忆按行保留为 P0，编辑后请保存方案。</p><p>RP24 · RP-02 分层记忆管理。可在上下文编排中按会话启用，原有总结勾选不变。</p><p>RP23 · RP-01.1 修复跨模式对话重复携带会话总结的问题。可在上下文编排中展开「去重检查」。原始聊天与记忆书保持不变。</p><p>RP22 · 新增 RP-01 上下文编排。打开聊天右上角的三点菜单，在「SC · 通讯设置」中查看下一轮预览、调整来源或回看已发送请求。</p><p>RP21 · 修复切换模式后线上消息混入线下并重复发送的问题。旧版错位的个人消息可点选「移回线上」，原文和时间保留。</p><p>请先等待正在进行的 AI 回复结束，关闭其他 SC 标签页。此操作仅刷新本站程序离线缓存，不读取或清空聊天、图片、角色、设置和游戏存档。</p><button id="update">更新并返回 SC</button><p id="status" role="status" aria-live="polite"></p><a href="./">返回 SC</a></main>
 <script>
 document.getElementById('update').onclick=async()=>{
  const button=document.getElementById('update'),status=document.getElementById('status');button.disabled=true;status.textContent='正在检查更新…';
  try{
-  const response=await fetch('sw.js?release=20261231-rp29',{cache:'no-store'});if(!response.ok||!(await response.text()).includes('sc-terminal-static-'))throw Error('未能取得程序文件，请联网后重试。');
+  const response=await fetch('sw.js?release=20261231-rp30',{cache:'no-store'});if(!response.ok||!(await response.text()).includes('sc-terminal-static-'))throw Error('未能取得程序文件，请联网后重试。');
   const base=new URL('./',location.href);
   if('serviceWorker' in navigator){for(const reg of await navigator.serviceWorker.getRegistrations())if(reg.scope===base.href)await reg.unregister();}
   if('caches' in window){for(const name of await caches.keys())if(name.startsWith('sc-terminal-static-'))await caches.delete(name);}
-  status.textContent='程序缓存已刷新，正在返回。原数据未改动。';location.replace('./?release=20261231-rp29');
+  status.textContent='程序缓存已刷新，正在返回。原数据未改动。';location.replace('./?release=20261231-rp30');
  }catch(e){status.textContent='更新未完成：'+e.message+' 原数据未改动，可重试。';button.disabled=false;}
 };
 </script></html>
